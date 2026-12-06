@@ -291,6 +291,7 @@ export function SettingsDialog({
                   <div className="space-y-1">
                     <div
                       role="progressbar"
+                      aria-label={`Загрузка ${m.name}`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.round(m.percent)}

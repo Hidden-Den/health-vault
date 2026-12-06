@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -205,10 +206,28 @@ func downscaleImage(src image.Image, maxDim int) image.Image {
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	for y := 0; y < nh; y++ {
-		sy := b.Min.Y + y*h/nh
+		y0 := b.Min.Y + y*h/nh
+		y1 := min(b.Max.Y, max(y0+1, b.Min.Y+(y+1)*h/nh))
 		for x := 0; x < nw; x++ {
-			sx := b.Min.X + x*w/nw
-			dst.Set(x, y, src.At(sx, sy))
+			x0 := b.Min.X + x*w/nw
+			x1 := min(b.Max.X, max(x0+1, b.Min.X+(x+1)*w/nw))
+			var sr, sg, sb, sa, cnt uint64
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					r, g, bl, a := src.At(sx, sy).RGBA()
+					sr += uint64(r)
+					sg += uint64(g)
+					sb += uint64(bl)
+					sa += uint64(a)
+					cnt++
+				}
+			}
+			dst.SetRGBA(x, y, color.RGBA{
+				R: uint8((sr / cnt) >> 8),
+				G: uint8((sg / cnt) >> 8),
+				B: uint8((sb / cnt) >> 8),
+				A: uint8((sa / cnt) >> 8),
+			})
 		}
 	}
 	return dst

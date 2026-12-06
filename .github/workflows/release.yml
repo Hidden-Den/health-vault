@@ -68,8 +68,10 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${RELEASE_VERSION}" build/darwin/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RELEASE_VERSION}" build/darwin/Info.plist
+          num_ver="${RELEASE_VERSION%%-*}"
+          if ! [[ "$num_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then num_ver="0.2.0"; fi
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${num_ver}" build/darwin/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${num_ver}" build/darwin/Info.plist
           wails3 task darwin:package
 
       - name: Create DMG and ZIP

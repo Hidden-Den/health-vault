@@ -187,7 +187,10 @@ func (s *VaultService) DeleteDownloadedModel(modelID string) error {
 	if err := s.models.DeleteModel(modelID); err != nil {
 		return s.wrapErr("models", "Не удалось удалить модель", err)
 	}
-	iniPath, _ := s.models.SyncModelsIni()
+	iniPath, iniErr := s.models.SyncModelsIni()
+	if iniErr != nil {
+		return s.wrapErr("models", "Не удалось обновить models.ini", iniErr)
+	}
 	s.srv.SetModelsIni(iniPath)
 	if iniPath != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
