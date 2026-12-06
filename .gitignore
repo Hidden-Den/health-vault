@@ -1,0 +1,10 @@
+bin/
+frontend/dist/
+frontend/node_modules/
+.task/
+*.syso
+.DS_Store
+*.log
+*.db
+*.db-wal
+*.db-shm

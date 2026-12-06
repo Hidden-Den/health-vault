@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: [self-hosted, macOS, ARM64]
+    env:
+      GOMODCACHE: ${{ runner.temp }}/../../_cache/go-mod
+      GOCACHE: ${{ runner.temp }}/../../_cache/go-build
+      PNPM_STORE_DIR: ${{ runner.temp }}/../../_cache/pnpm-store
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Go vet & test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Frontend typecheck & build
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
