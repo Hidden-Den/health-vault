@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -78,9 +83,23 @@ func PrepareDocument(dataDir, srcPath string) (PreparedDocument, error) {
 	}
 }
 
+func findGhostscript() string {
+	names := []string{"gs"}
+	if runtime.GOOS == "windows" {
+		names = []string{"gswin64c", "gswin32c", "gs"}
+	}
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return p
+		}
+	}
+	return "gs"
+}
+
 func preparePDF(pdfPath string) (PreparedDocument, error) {
+	gsBin := findGhostscript()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("gs", "-q", "-dNOPAUSE", "-dBATCH", "-sDEVICE=txtwrite", "-sOutputFile=-", pdfPath)
+	cmd := exec.Command(gsBin, "-q", "-dNOPAUSE", "-dBATCH", "-sDEVICE=txtwrite", "-sOutputFile=-", pdfPath)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err == nil {
@@ -98,7 +117,7 @@ func preparePDF(pdfPath string) (PreparedDocument, error) {
 
 	pattern := filepath.Join(tmpDir, "page-%d.png")
 	renderCmd := exec.Command(
-		"gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
+		gsBin, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
 		"-sDEVICE=png16m", "-r150", "-dFirstPage=1", "-dLastPage=3",
 		"-sOutputFile="+pattern, pdfPath,
 	)
@@ -131,19 +150,87 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 	tmpOut := filepath.Join(os.TempDir(), "hv-img-"+uuid.NewString()+".jpg")
 	defer os.Remove(tmpOut)
 
-	cmd := exec.Command("sips", "-Z", "1600", "-s", "format", "jpeg", imgPath, "--out", tmpOut)
-	if err := cmd.Run(); err != nil {
-		// Fallback to ffmpeg if sips cannot handle format
-		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
-		if out, ferr := ff.CombinedOutput(); ferr != nil {
-			return "", fmt.Errorf("normalize image: %w (%s)", ferr, string(out))
+	converted := false
+	if runtime.GOOS == "darwin" {
+		if err := exec.Command("sips", "-Z", "1600", "-s", "format", "jpeg", imgPath, "--out", tmpOut).Run(); err == nil {
+			converted = true
 		}
+	}
+	var ffErr error
+	var ffOut []byte
+	if !converted {
+		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
+		ffOut, ffErr = ff.CombinedOutput()
+		if ffErr == nil {
+			converted = true
+		}
+	}
+	if !converted {
+		// Pure-Go fallback for JPEG/PNG on Windows or systems without sips/ffmpeg
+		f, err := os.Open(imgPath)
+		if err != nil {
+			return "", fmt.Errorf("open image: %w (ffmpeg: %v %s)", err, ffErr, strings.TrimSpace(string(ffOut)))
+		}
+		img, _, decErr := image.Decode(f)
+		f.Close()
+		if decErr != nil {
+			return "", fmt.Errorf("decode image: %w (ffmpeg: %v %s)", decErr, ffErr, strings.TrimSpace(string(ffOut)))
+		}
+		img = downscaleImage(img, 1600)
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+			return "", fmt.Errorf("encode jpeg: %w", err)
+		}
+		return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 	}
 	b, err := os.ReadFile(tmpOut)
 	if err != nil {
 		return "", fmt.Errorf("read normalized image: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+func downscaleImage(src image.Image, maxDim int) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= maxDim && h <= maxDim || w == 0 || h == 0 {
+		return src
+	}
+	nw, nh := w, h
+	if w >= h {
+		nw = maxDim
+		nh = max(1, h*maxDim/w)
+	} else {
+		nh = maxDim
+		nw = max(1, w*maxDim/h)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		y0 := b.Min.Y + y*h/nh
+		y1 := min(b.Max.Y, max(y0+1, b.Min.Y+(y+1)*h/nh))
+		for x := 0; x < nw; x++ {
+			x0 := b.Min.X + x*w/nw
+			x1 := min(b.Max.X, max(x0+1, b.Min.X+(x+1)*w/nw))
+			var sr, sg, sb, sa, cnt uint64
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					r, g, bl, a := src.At(sx, sy).RGBA()
+					sr += uint64(r)
+					sg += uint64(g)
+					sb += uint64(bl)
+					sa += uint64(a)
+					cnt++
+				}
+			}
+			dst.SetRGBA(x, y, color.RGBA{
+				R: uint8((sr / cnt) >> 8),
+				G: uint8((sg / cnt) >> 8),
+				B: uint8((sb / cnt) >> 8),
+				A: uint8((sa / cnt) >> 8),
+			})
+		}
+	}
+	return dst
 }
 
 // PrepareAudioFile copies and normalizes an audio file to 16kHz mono PCM WAV (max 30s).

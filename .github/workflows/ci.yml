@@ -3,32 +3,99 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  WAILS_VERSION: v3.1.0
+  TASK_VERSION: v3.54.0
+  NODE_VERSION: "24"
+  PNPM_VERSION: "12.23.0"
+
 jobs:
-  verify:
+  macos:
+    name: macOS ARM64
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    env:
-      GOMODCACHE: ${{ runner.temp }}/../../_cache/go-mod
-      GOCACHE: ${{ runner.temp }}/../../_cache/go-build
-      PNPM_STORE_DIR: ${{ runner.temp }}/../../_cache/pnpm-store
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
         with:
-          fetch-depth: 1
+          go-version-file: go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install task
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
+
+      - name: Install wails3
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+
+      - name: Build macOS app
+        run: wails3 task darwin:package
 
       - name: Go vet & test
         run: |
           go vet ./...
           go test ./...
 
-      - name: Frontend typecheck & build
-        working-directory: frontend
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run build
+  windows:
+    name: Windows X64
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install task
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
+
+      - name: Install wails3
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+
+      - name: Build Windows binary
+        run: wails3 task windows:build
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test
+        run: go test ./...

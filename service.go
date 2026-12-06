@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,7 @@ type VaultService struct {
 	app    *application.App
 	store  *store.Store
 	srv    *llm.ServerManager
+	models *llm.ModelManager
 	client *llm.Client
 	log    *applog.Logger
 	lockMu sync.Mutex
@@ -78,6 +80,14 @@ func (s *VaultService) ServiceStartup(ctx context.Context, opts application.Serv
 		return err
 	}
 	s.store = st
+	s.models = llm.NewModelManager(dataDir, func(ev llm.ModelDownloadEvent) {
+		if s.app != nil {
+			s.app.Event.Emit("vault:model-download", ev)
+		}
+	})
+	if iniPath, iniErr := s.models.SyncModelsIni(); iniErr == nil && iniPath != "" {
+		s.srv.SetModelsIni(iniPath)
+	}
 	s.client = llm.NewClient(s.srv)
 	s.lockMu.Lock()
 	s.locked = st.GetLockConfig().Enabled
@@ -122,6 +132,77 @@ func (s *VaultService) wrapErr(scope, msg string, err error) error {
 		code = s.log.Error(scope, msg, err)
 	}
 	return fmt.Errorf("%s (%s): %w", msg, code, err)
+}
+
+// ListAvailableModels returns installation and download status for MedGemma 2 models.
+func (s *VaultService) ListAvailableModels() []llm.ModelInfo {
+	if s.models == nil {
+		return []llm.ModelInfo{}
+	}
+	return s.models.ListModels()
+}
+
+// StartModelDownload begins downloading a MedGemma 2 model pack asynchronously.
+func (s *VaultService) StartModelDownload(modelID string) error {
+	if s.models == nil {
+		return fmt.Errorf("менеджер моделей не инициализирован")
+	}
+	go func() {
+		err := s.models.DownloadModel(context.Background(), modelID)
+		if err != nil {
+			if s.log != nil {
+				s.log.Error("models", "download "+modelID, err)
+			}
+			return
+		}
+		if iniPath, iniErr := s.models.SyncModelsIni(); iniErr == nil && iniPath != "" {
+			s.srv.SetModelsIni(iniPath)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if rerr := s.srv.Restart(ctx); rerr != nil && s.log != nil {
+			s.log.Error("llm", "restart after download", rerr)
+		}
+		if s.app != nil {
+			s.app.Event.Emit("vault:status", s.srv.Status())
+		}
+	}()
+	return nil
+}
+
+// CancelModelDownload cancels an active model download.
+func (s *VaultService) CancelModelDownload(modelID string) {
+	if s.models != nil {
+		s.models.CancelDownload(modelID)
+	}
+}
+
+// DeleteDownloadedModel deletes locally managed files for a model pack.
+func (s *VaultService) DeleteDownloadedModel(modelID string) error {
+	if s.models == nil {
+		return fmt.Errorf("менеджер моделей не инициализирован")
+	}
+	// Stop owned llama-server first so Windows releases open GGUF file handles.
+	s.srv.Shutdown()
+	if err := s.models.DeleteModel(modelID); err != nil {
+		return s.wrapErr("models", "Не удалось удалить модель", err)
+	}
+	iniPath, iniErr := s.models.SyncModelsIni()
+	if iniErr != nil {
+		return s.wrapErr("models", "Не удалось обновить models.ini", iniErr)
+	}
+	s.srv.SetModelsIni(iniPath)
+	if iniPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if rerr := s.srv.EnsureRunning(ctx); rerr != nil && s.log != nil {
+			s.log.Error("llm", "restart after model delete", rerr)
+		}
+	}
+	if s.app != nil {
+		s.app.Event.Emit("vault:status", s.srv.Status())
+	}
+	return nil
 }
 
 // GetServerStatus returns llama-server status and available models.
@@ -512,10 +593,21 @@ func (s *VaultService) OpenDocumentOriginal(docID int64) error {
 	if err != nil {
 		return s.wrapErr("ingest", "Исходный файл не найден", err)
 	}
-	if err := exec.Command("open", safePath).Start(); err != nil {
+	if err := openOSPath(safePath); err != nil {
 		return s.wrapErr("ingest", "Не удалось открыть файл", err)
 	}
 	return nil
+}
+
+func openOSPath(target string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", target).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
+	default:
+		return exec.Command("xdg-open", target).Start()
+	}
 }
 
 // DeepExplainDocument runs a deeper clinical explanation using the selected model.
@@ -796,16 +888,16 @@ func (s *VaultService) DownloadLogs() (string, error) {
 	return target, nil
 }
 
-// OpenDataFolder opens the Health Vault data folder in Finder.
+// OpenDataFolder opens the Health Vault data folder in the OS file manager.
 func (s *VaultService) OpenDataFolder() {
 	if s.store != nil {
-		_ = exec.Command("open", s.store.DataDir()).Start()
+		_ = openOSPath(s.store.DataDir())
 	}
 }
 
-// OpenLogsFolder opens the logs folder in Finder.
+// OpenLogsFolder opens the logs folder in the OS file manager.
 func (s *VaultService) OpenLogsFolder() {
 	if s.log != nil {
-		_ = exec.Command("open", s.log.LogsDir()).Start()
+		_ = openOSPath(s.log.LogsDir())
 	}
 }

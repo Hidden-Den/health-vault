@@ -10,16 +10,22 @@ import {
 } from "lucide-react";
 import type { ServerStatus } from "../lib/api";
 import type { NavTab } from "./Header";
+import { ZoomMenu } from "./ZoomMenu";
 
 interface SidebarProps {
   sidebarRef: React.RefObject<HTMLElement>;
   tab: NavTab;
   status: ServerStatus | null;
   lockEnabled: boolean;
+  zoomPct: number;
   onSelect: (t: NavTab) => void;
   onOpenCommand: () => void;
   onOpenSettings: () => void;
   onLockVault: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  onZoomSet: (pct: number) => void;
 }
 
 const ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -35,10 +41,15 @@ export function Sidebar({
   tab,
   status,
   lockEnabled,
+  zoomPct,
   onSelect,
   onOpenCommand,
   onOpenSettings,
   onLockVault,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
+  onZoomSet,
 }: SidebarProps) {
   const online = status?.online ?? false;
   const activeLabel =
@@ -98,12 +109,21 @@ export function Sidebar({
       </nav>
 
       <div className="p-2.5 border-t border-subtle space-y-1">
-        <div className="flex items-center gap-2 px-2.5 py-1 text-[11px] text-ink-muted">
-          <span
-            className="w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ backgroundColor: online ? "var(--status-success)" : "var(--status-warn)" }}
+        <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-muted">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: online ? "var(--status-success)" : "var(--status-warn)" }}
+            />
+            <span className="truncate">{activeLabel}</span>
+          </div>
+          <ZoomMenu
+            zoomPct={zoomPct}
+            onZoomIn={onZoomIn}
+            onZoomOut={onZoomOut}
+            onZoomReset={onZoomReset}
+            onZoomSet={onZoomSet}
           />
-          <span className="truncate">{activeLabel}</span>
         </div>
 
         <button

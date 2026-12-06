@@ -141,7 +141,7 @@ func renderPDFPreviewPages(pdfPath string) ([]string, error) {
 
 	pattern := filepath.Join(tmpDir, "page-%d.png")
 	cmd := exec.Command(
-		"gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
+		findGhostscript(), "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
 		"-sDEVICE=png16m", "-r130", "-dFirstPage=1", "-dLastPage=5",
 		"-sOutputFile="+pattern, pdfPath,
 	)

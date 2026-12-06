@@ -1,6 +1,6 @@
-import { Download, FolderOpen, Lock, RefreshCw, X } from "lucide-react";
-import { useRef, useState } from "react";
-import { api, type LockStatus, type ServerStatus, type Settings } from "../lib/api";
+import { Download, FolderOpen, Lock, RefreshCw, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api, type LockStatus, type ModelInfo, type ServerStatus, type Settings } from "../lib/api";
 import { useDialogModal } from "../lib/dialog";
 import type { ThemeMode } from "../lib/theme";
 import { SegmentedControl } from "./SegmentedControl";
@@ -10,13 +10,9 @@ interface SettingsDialogProps {
   settings: Settings;
   status: ServerStatus | null;
   lockStatus: LockStatus;
-  zoomPct: number;
   onClose: () => void;
   onSaveSettings: (s: Settings) => void;
   onThemeChange: (t: ThemeMode) => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onZoomReset: () => void;
   onStatusUpdated: (st: ServerStatus) => void;
   onLockStatusChange: (st: LockStatus) => void;
   onError: (err: unknown) => void;
@@ -27,19 +23,17 @@ export function SettingsDialog({
   settings,
   status,
   lockStatus,
-  zoomPct,
   onClose,
   onSaveSettings,
   onThemeChange,
-  onZoomIn,
-  onZoomOut,
-  onZoomReset,
   onStatusUpdated,
   onLockStatusChange,
   onError,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [confirmDeleteModel, setConfirmDeleteModel] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [passcode, setPasscode] = useState("");
   const [confirmPasscode, setConfirmPasscode] = useState("");
@@ -50,6 +44,44 @@ export function SettingsDialog({
   const [lockErr, setLockErr] = useState("");
 
   useDialogModal(ref, open, onClose);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmDeleteModel(null);
+      return;
+    }
+    api.listAvailableModels().then(setModels).catch(() => {});
+  }, [open]);
+
+  useEffect(() => {
+    const off = api.onModelDownload((ev) => {
+      if (ev.status === "done" || ev.status === "cancelled" || ev.status === "deleted" || ev.status === "error") {
+        api.listAvailableModels().then(setModels).catch(() => {});
+        if (ev.status === "done") {
+          api.getServerStatus().then(onStatusUpdated).catch(() => {});
+        }
+        if (ev.status === "error" && ev.error) {
+          onError(new Error(ev.error));
+        }
+        return;
+      }
+      setModels((prev) =>
+        prev.map((m) =>
+          m.id === ev.model_id
+            ? {
+                ...m,
+                downloading: true,
+                bytes_done: ev.bytes_done,
+                bytes_total: ev.bytes_total,
+                percent: ev.percent,
+                speed_mbps: ev.speed_mbps,
+              }
+            : m
+        )
+      );
+    });
+    return () => off();
+  }, []);
 
   const handleRestart = async () => {
     setRestarting(true);
@@ -105,7 +137,7 @@ export function SettingsDialog({
       aria-labelledby="settings-title"
       className="w-full max-w-md rounded-xl bg-panel border border-hairline p-0 text-ink animate-surface-enter"
     >
-      <div className="p-5 space-y-5">
+      <div className="p-4 space-y-3.5">
         <div className="flex items-center justify-between">
           <h1 id="settings-title" className="text-sm font-semibold text-ink">
             Настройки
@@ -120,7 +152,7 @@ export function SettingsDialog({
           </button>
         </div>
 
-        <div className="space-y-3 text-xs">
+        <div className="space-y-2 text-xs">
           <div className="flex items-center justify-between gap-3">
             <span className="text-ink-soft">Тема</span>
             <SegmentedControl
@@ -163,32 +195,125 @@ export function SettingsDialog({
               ]}
             />
           </div>
+        </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-ink-soft">Масштаб</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={onZoomOut}
-                className="px-2 py-1 rounded bg-paper border border-hairline pressable"
+        <div className="pt-3 border-t border-subtle space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-ink">Модели MedGemma 2</span>
+            <span className="text-[11px] text-ink-muted">Hugging Face</span>
+          </div>
+          <div className="space-y-2">
+            {models.map((m) => (
+              <div
+                key={m.id}
+                className="p-2.5 rounded-lg bg-paper border border-hairline space-y-2"
               >
-                -
-              </button>
-              <button
-                type="button"
-                onClick={onZoomReset}
-                className="px-2.5 py-1 rounded bg-paper border border-hairline tabular-nums pressable"
-              >
-                {zoomPct}%
-              </button>
-              <button
-                type="button"
-                onClick={onZoomIn}
-                className="px-2 py-1 rounded bg-paper border border-hairline pressable"
-              >
-                +
-              </button>
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: m.installed
+                            ? "var(--status-success)"
+                            : "var(--status-warn)",
+                        }}
+                      />
+                      <span className="font-medium text-ink truncate">{m.name}</span>
+                      <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                        {m.size_label}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-ink-muted truncate">{m.role}</div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {m.downloading ? (
+                      <button
+                        type="button"
+                        onClick={() => api.cancelModelDownload(m.id)}
+                        className="px-2.5 py-1 rounded-md bg-canvas border border-hairline text-ink-soft hover:text-ink pressable"
+                      >
+                        Отмена
+                      </button>
+                    ) : m.installed ? (
+                      m.managed ? (
+                        confirmDeleteModel === m.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteModel(null);
+                                api.deleteDownloadedModel(m.id).catch(onError);
+                              }}
+                              className="px-2 py-1 rounded-md text-[11px] text-white pressable"
+                              style={{ backgroundColor: "var(--status-error)" }}
+                            >
+                              Удалить
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteModel(null)}
+                              className="px-2 py-1 rounded-md bg-canvas border border-hairline text-[11px] text-ink-muted pressable"
+                            >
+                              Отмена
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Удалить ${m.name}`}
+                            onClick={() => setConfirmDeleteModel(m.id)}
+                            className="p-1.5 rounded-md bg-canvas border border-hairline text-ink-muted hover:text-ink pressable"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-muted">
+                          Готова
+                        </span>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => api.startModelDownload(m.id).catch(onError)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-ink text-canvas font-medium pressable"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>Скачать</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {m.downloading ? (
+                  <div className="space-y-1">
+                    <div
+                      role="progressbar"
+                      aria-label={`Загрузка ${m.name}`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(m.percent)}
+                      className="h-1.5 w-full rounded-full bg-selection overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-ink transition-all duration-150"
+                        style={{ width: `${Math.min(100, Math.max(2, Math.round(m.percent)))}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-ink-muted">
+                      <span>{Math.round(m.percent)}%</span>
+                      <span>
+                        {(m.bytes_done / (1024 * 1024 * 1024)).toFixed(2)} /{" "}
+                        {m.bytes_total > 0 ? (m.bytes_total / (1024 * 1024 * 1024)).toFixed(2) : "?"} ГБ
+                        {m.speed_mbps > 0 ? ` · ${m.speed_mbps.toFixed(1)} МБ/с` : ""}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ))}
           </div>
         </div>
 

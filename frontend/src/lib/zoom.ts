@@ -43,6 +43,10 @@ export class UIZoomController {
   }
 
   public bind(): () => void {
+    let wheelAccum = 0;
+    let lastWheelEventAt = 0;
+    let lastStepAt = 0;
+
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === "=" || e.key === "+") {
@@ -56,13 +60,42 @@ export class UIZoomController {
         this.reset();
       }
     };
+
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        if (e.deltaY < 0) this.zoomIn(this.stepWheel);
-        else this.zoomOut(this.stepWheel);
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+
+      const now = performance.now();
+      if (now - lastWheelEventAt > 500) {
+        wheelAccum = 0;
       }
+      lastWheelEventAt = now;
+
+      if (e.deltaY === 0) return;
+      // Discrete line-mode mouse wheels (deltaMode === 1) step cleanly per notch;
+      // high-frequency pixel trackpad pinch events stay clamped to keep zooming calm.
+      const delta =
+        e.deltaMode === 1
+          ? Math.sign(e.deltaY) * 60
+          : Math.max(-24, Math.min(24, e.deltaY));
+
+      if ((delta > 0 && wheelAccum < 0) || (delta < 0 && wheelAccum > 0)) {
+        wheelAccum = 0;
+      }
+      wheelAccum += delta;
+
+      if (Math.abs(wheelAccum) < 60) return;
+      if (now - lastStepAt < 110) return;
+
+      lastStepAt = now;
+      if (wheelAccum < 0) {
+        this.zoomIn(this.stepWheel);
+      } else {
+        this.zoomOut(this.stepWheel);
+      }
+      wheelAccum = 0;
     };
+
     window.addEventListener("keydown", onKey);
     window.addEventListener("wheel", onWheel, { passive: false });
     return () => {

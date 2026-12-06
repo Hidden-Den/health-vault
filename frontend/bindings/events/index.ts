@@ -14,6 +14,11 @@ import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 export const VaultFilesDropped = "vault:files-dropped";
 
 /**
+ * Name of the custom event "vault:model-download".
+ */
+export const VaultModelDownload = "vault:model-download";
+
+/**
  * Name of the custom event "vault:progress".
  */
 export const VaultProgress = "vault:progress";
