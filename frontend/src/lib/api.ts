@@ -6,7 +6,11 @@ import type {
   ProgressEvent,
 } from "../../bindings/health-vault/models";
 import type { DocumentPreview } from "../../bindings/health-vault/ingest/models";
-import type { ServerStatus } from "../../bindings/health-vault/llm/models";
+import type {
+  ModelDownloadEvent,
+  ModelInfo,
+  ServerStatus,
+} from "../../bindings/health-vault/llm/models";
 import type {
   Biomarker,
   BiomarkerSummary,
@@ -26,6 +30,8 @@ export type {
   DocumentPreview,
   DroppedImportResult,
   LockStatus,
+  ModelDownloadEvent,
+  ModelInfo,
   OverviewStats,
   ProgressEvent,
   SearchResult,
@@ -50,6 +56,10 @@ export function parseAppError(err: unknown): AppError {
 export const api = {
   getServerStatus: () => VaultService.GetServerStatus(),
   restartServer: () => VaultService.RestartServer(),
+  listAvailableModels: () => VaultService.ListAvailableModels().then((r) => r ?? []),
+  startModelDownload: (modelId: string) => VaultService.StartModelDownload(modelId),
+  cancelModelDownload: (modelId: string) => VaultService.CancelModelDownload(modelId),
+  deleteDownloadedModel: (modelId: string) => VaultService.DeleteDownloadedModel(modelId),
   getOverview: () => VaultService.GetOverview(),
   loadDemoData: () => VaultService.LoadDemoData(),
   listDocuments: (docType: string) => VaultService.ListDocuments(docType).then((r) => r ?? []),
@@ -105,6 +115,8 @@ export const api = {
     Events.On("vault:progress", (e: { data: ProgressEvent }) => cb(e.data)),
   onStatus: (cb: (st: ServerStatus) => void) =>
     Events.On("vault:status", (e: { data: ServerStatus }) => cb(e.data)),
+  onModelDownload: (cb: (ev: ModelDownloadEvent) => void) =>
+    Events.On("vault:model-download", (e: { data: ModelDownloadEvent }) => cb(e.data)),
   onFilesDropped: (cb: (paths: string[]) => void) =>
     Events.On("vault:files-dropped", (e: { data: string[] | null }) => cb(e.data ?? [])),
 };

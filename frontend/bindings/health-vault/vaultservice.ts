@@ -25,6 +25,13 @@ import * as store$0 from "./store/models.js";
 import * as $models from "./models.js";
 
 /**
+ * CancelModelDownload cancels an active model download.
+ */
+export function CancelModelDownload(modelID: string): $CancellablePromise<void> {
+    return $Call.ByID(2795742084, modelID);
+}
+
+/**
  * ClearChat clears chat history.
  */
 export function ClearChat(): $CancellablePromise<void> {
@@ -50,6 +57,13 @@ export function DeleteBiomarker(id: number): $CancellablePromise<void> {
  */
 export function DeleteDocument(id: number): $CancellablePromise<void> {
     return $Call.ByID(3465415691, id);
+}
+
+/**
+ * DeleteDownloadedModel deletes locally managed files for a model pack.
+ */
+export function DeleteDownloadedModel(modelID: string): $CancellablePromise<void> {
+    return $Call.ByID(3276018076, modelID);
 }
 
 /**
@@ -165,6 +179,13 @@ export function ImportVoiceFile(filePath: string): $CancellablePromise<store$0.V
 }
 
 /**
+ * ListAvailableModels returns installation and download status for MedGemma 2 models.
+ */
+export function ListAvailableModels(): $CancellablePromise<llm$0.ModelInfo[] | null> {
+    return $Call.ByID(510358970);
+}
+
+/**
  * ListBiomarkerCatalog returns tracked biomarkers for Trends.
  */
 export function ListBiomarkerCatalog(): $CancellablePromise<store$0.BiomarkerSummary[] | null> {
@@ -207,7 +228,7 @@ export function LockVault(): $CancellablePromise<$models.LockStatus> {
 }
 
 /**
- * OpenDataFolder opens the Health Vault data folder in Finder.
+ * OpenDataFolder opens the Health Vault data folder in the OS file manager.
  */
 export function OpenDataFolder(): $CancellablePromise<void> {
     return $Call.ByID(1175863301);
@@ -221,7 +242,7 @@ export function OpenDocumentOriginal(docID: number): $CancellablePromise<void> {
 }
 
 /**
- * OpenLogsFolder opens the logs folder in Finder.
+ * OpenLogsFolder opens the logs folder in the OS file manager.
  */
 export function OpenLogsFolder(): $CancellablePromise<void> {
     return $Call.ByID(2710244158);
@@ -281,6 +302,13 @@ export function SendChatMessage(userText: string, model: string, thinking: boole
  */
 export function SetupVaultLock(passcode: string, enableBiometric: boolean, timeoutMin: number): $CancellablePromise<$models.LockStatus> {
     return $Call.ByID(951001817, passcode, enableBiometric, timeoutMin);
+}
+
+/**
+ * StartModelDownload begins downloading a MedGemma 2 model pack asynchronously.
+ */
+export function StartModelDownload(modelID: string): $CancellablePromise<void> {
+    return $Call.ByID(156403872, modelID);
 }
 
 /**

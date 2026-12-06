@@ -16,6 +16,7 @@ declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
             "vault:files-dropped": string[] | null;
+            "vault:model-download": llm$0.ModelDownloadEvent;
             "vault:progress": main$0.ProgressEvent;
             "vault:status": llm$0.ServerStatus;
         }

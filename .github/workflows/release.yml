@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WAILS_VERSION: v3.1.0
+  TASK_VERSION: v3.54.0
+  NODE_VERSION: "24"
+  PNPM_VERSION: "12.23.0"
+
+jobs:
+  version:
+    name: Resolve version
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, ARM64]
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          raw="${GITHUB_REF_NAME:-v0.2.0}"
+          echo "version=${raw#v}" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: Build macOS ARM64
+    needs: version
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 30
+    concurrency:
+      group: dmg-macos-hv
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install task
+        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
+
+      - name: Install wails3
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+
+      - name: Package Health Vault.app
+        run: wails3 task darwin:package
+
+      - name: Create DMG and ZIP
+        run: |
+          ver="${{ needs.version.outputs.version }}"
+          ditto -c -k --sequesterRsrc --keepParent "bin/health-vault.app" "bin/health-vault-${ver}-macos-arm64.app.zip"
+          hdiutil create -volname "Health Vault" -srcfolder "bin/health-vault.app" -ov -format UDZO "bin/health-vault-${ver}-macos-arm64.dmg"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: |
+            bin/health-vault-*-macos-arm64.dmg
+            bin/health-vault-*-macos-arm64.app.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows X64
+    needs: version
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install task
+        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
+
+      - name: Install wails3
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+
+      - name: Portable NSIS
+        env:
+          NSIS_VERSION: "3.13"
+          NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
+        run: |
+          $root = Join-Path $env:RUNNER_TOOL_CACHE "nsis"
+          $dir = Join-Path $root "nsis-$env:NSIS_VERSION"
+          if (-not (Test-Path "$dir\makensis.exe")) {
+            New-Item -ItemType Directory -Force $root | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
+            Invoke-WebRequest -UserAgent "curl" -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/$env:NSIS_VERSION/nsis-$env:NSIS_VERSION.zip" -OutFile $zip
+            $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+            if ($hash -ne $env:NSIS_SHA256) { throw "NSIS SHA-256 mismatch: $hash" }
+            Expand-Archive $zip -DestinationPath $root -Force
+            Remove-Item $zip
+          }
+          Add-Content $env:GITHUB_PATH $dir
+
+      - name: Build Windows installer & binary
+        run: wails3 task windows:package
+
+      - name: Prepare Windows release assets
+        run: |
+          $ver = "${{ needs.version.outputs.version }}"
+          Move-Item "bin\health-vault-amd64-installer.exe" "bin\health-vault-$ver-windows-amd64-setup.exe"
+          Copy-Item "bin\health-vault.exe" "bin\health-vault-$ver-windows-amd64.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-amd64
+          path: |
+            bin/health-vault-*-windows-amd64-setup.exe
+            bin/health-vault-*-windows-amd64.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [version, macos, windows]
+    runs-on: [self-hosted, macOS, ARM64]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Health Vault ${GITHUB_REF_NAME}" \
+            --generate-notes

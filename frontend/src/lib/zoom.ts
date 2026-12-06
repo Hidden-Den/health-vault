@@ -43,6 +43,10 @@ export class UIZoomController {
   }
 
   public bind(): () => void {
+    let wheelAccum = 0;
+    let lastWheelEventAt = 0;
+    let lastStepAt = 0;
+
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === "=" || e.key === "+") {
@@ -56,13 +60,38 @@ export class UIZoomController {
         this.reset();
       }
     };
+
     const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        if (e.deltaY < 0) this.zoomIn(this.stepWheel);
-        else this.zoomOut(this.stepWheel);
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+
+      const now = performance.now();
+      if (now - lastWheelEventAt > 250) {
+        wheelAccum = 0;
       }
+      lastWheelEventAt = now;
+
+      let delta = e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY;
+      delta = Math.max(-24, Math.min(24, delta));
+      if (delta === 0) return;
+
+      if ((delta > 0 && wheelAccum < 0) || (delta < 0 && wheelAccum > 0)) {
+        wheelAccum = 0;
+      }
+      wheelAccum += delta;
+
+      if (Math.abs(wheelAccum) < 60) return;
+      if (now - lastStepAt < 110) return;
+
+      lastStepAt = now;
+      if (wheelAccum < 0) {
+        this.zoomIn(this.stepWheel);
+      } else {
+        this.zoomOut(this.stepWheel);
+      }
+      wheelAccum = 0;
     };
+
     window.addEventListener("keydown", onKey);
     window.addEventListener("wheel", onWheel, { passive: false });
     return () => {

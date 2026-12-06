@@ -295,10 +295,15 @@ export default function App() {
         tab={tab}
         status={status}
         lockEnabled={lockStatus.enabled}
+        zoomPct={zoomPct}
         onSelect={setTab}
         onOpenCommand={() => setCmdOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onLockVault={handleLockVault}
+        onZoomIn={() => zoomCtrlRef.current?.zoomIn()}
+        onZoomOut={() => zoomCtrlRef.current?.zoomOut()}
+        onZoomReset={() => zoomCtrlRef.current?.reset()}
+        onZoomSet={(pct) => zoomCtrlRef.current?.set(pct / 100)}
       />
 
       <div className="p-2 pl-0 flex-1 min-w-0 min-h-0 flex">
@@ -438,13 +443,9 @@ export default function App() {
         settings={settings}
         status={status}
         lockStatus={lockStatus}
-        zoomPct={zoomPct}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
         onThemeChange={applyTheme}
-        onZoomIn={() => zoomCtrlRef.current?.zoomIn()}
-        onZoomOut={() => zoomCtrlRef.current?.zoomOut()}
-        onZoomReset={() => zoomCtrlRef.current?.reset()}
         onStatusUpdated={setStatus}
         onLockStatusChange={setLockStatus}
         onError={handleError}

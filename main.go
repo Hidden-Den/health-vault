@@ -16,6 +16,7 @@ var assets embed.FS
 func init() {
 	application.RegisterEvent[ProgressEvent]("vault:progress")
 	application.RegisterEvent[llm.ServerStatus]("vault:status")
+	application.RegisterEvent[llm.ModelDownloadEvent]("vault:model-download")
 	application.RegisterEvent[[]string]("vault:files-dropped")
 }
 

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -78,9 +82,23 @@ func PrepareDocument(dataDir, srcPath string) (PreparedDocument, error) {
 	}
 }
 
+func findGhostscript() string {
+	names := []string{"gs"}
+	if runtime.GOOS == "windows" {
+		names = []string{"gswin64c", "gswin32c", "gs"}
+	}
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return p
+		}
+	}
+	return "gs"
+}
+
 func preparePDF(pdfPath string) (PreparedDocument, error) {
+	gsBin := findGhostscript()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("gs", "-q", "-dNOPAUSE", "-dBATCH", "-sDEVICE=txtwrite", "-sOutputFile=-", pdfPath)
+	cmd := exec.Command(gsBin, "-q", "-dNOPAUSE", "-dBATCH", "-sDEVICE=txtwrite", "-sOutputFile=-", pdfPath)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err == nil {
@@ -98,7 +116,7 @@ func preparePDF(pdfPath string) (PreparedDocument, error) {
 
 	pattern := filepath.Join(tmpDir, "page-%d.png")
 	renderCmd := exec.Command(
-		"gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
+		gsBin, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH",
 		"-sDEVICE=png16m", "-r150", "-dFirstPage=1", "-dLastPage=3",
 		"-sOutputFile="+pattern, pdfPath,
 	)
@@ -131,13 +149,34 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 	tmpOut := filepath.Join(os.TempDir(), "hv-img-"+uuid.NewString()+".jpg")
 	defer os.Remove(tmpOut)
 
-	cmd := exec.Command("sips", "-Z", "1600", "-s", "format", "jpeg", imgPath, "--out", tmpOut)
-	if err := cmd.Run(); err != nil {
-		// Fallback to ffmpeg if sips cannot handle format
-		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
-		if out, ferr := ff.CombinedOutput(); ferr != nil {
-			return "", fmt.Errorf("normalize image: %w (%s)", ferr, string(out))
+	converted := false
+	if runtime.GOOS == "darwin" {
+		if err := exec.Command("sips", "-Z", "1600", "-s", "format", "jpeg", imgPath, "--out", tmpOut).Run(); err == nil {
+			converted = true
 		}
+	}
+	if !converted {
+		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
+		if err := ff.Run(); err == nil {
+			converted = true
+		}
+	}
+	if !converted {
+		// Pure-Go fallback for JPEG/PNG on Windows or systems without sips/ffmpeg
+		f, err := os.Open(imgPath)
+		if err != nil {
+			return "", fmt.Errorf("open image: %w", err)
+		}
+		img, _, decErr := image.Decode(f)
+		f.Close()
+		if decErr != nil {
+			return "", fmt.Errorf("decode image: %w", decErr)
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+			return "", fmt.Errorf("encode jpeg: %w", err)
+		}
+		return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 	}
 	b, err := os.ReadFile(tmpOut)
 	if err != nil {
