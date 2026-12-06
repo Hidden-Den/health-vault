@@ -42,7 +42,6 @@ export function ZoomMenu({
     <div ref={rootRef} className="relative shrink-0">
       <button
         type="button"
-        aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Масштаб интерфейса"
         onClick={() => setOpen((v) => !v)}
@@ -53,7 +52,8 @@ export function ZoomMenu({
 
       {open ? (
         <div
-          role="menu"
+          role="group"
+          aria-label="Выбор масштаба"
           className="absolute bottom-full right-0 mb-2 w-44 rounded-xl bg-panel border border-hairline p-2 space-y-2 z-50 animate-surface-enter"
         >
           <div className="flex items-center justify-between gap-1">

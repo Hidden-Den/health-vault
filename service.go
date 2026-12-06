@@ -160,7 +160,9 @@ func (s *VaultService) StartModelDownload(modelID string) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		_ = s.srv.Restart(ctx)
+		if rerr := s.srv.Restart(ctx); rerr != nil && s.log != nil {
+			s.log.Error("llm", "restart after download", rerr)
+		}
 		if s.app != nil {
 			s.app.Event.Emit("vault:status", s.srv.Status())
 		}
@@ -180,11 +182,22 @@ func (s *VaultService) DeleteDownloadedModel(modelID string) error {
 	if s.models == nil {
 		return fmt.Errorf("менеджер моделей не инициализирован")
 	}
+	// Stop owned llama-server first so Windows releases open GGUF file handles.
+	s.srv.Shutdown()
 	if err := s.models.DeleteModel(modelID); err != nil {
 		return s.wrapErr("models", "Не удалось удалить модель", err)
 	}
-	if iniPath, iniErr := s.models.SyncModelsIni(); iniErr == nil && iniPath != "" {
-		s.srv.SetModelsIni(iniPath)
+	iniPath, _ := s.models.SyncModelsIni()
+	s.srv.SetModelsIni(iniPath)
+	if iniPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if rerr := s.srv.EnsureRunning(ctx); rerr != nil && s.log != nil {
+			s.log.Error("llm", "restart after model delete", rerr)
+		}
+	}
+	if s.app != nil {
+		s.app.Event.Emit("vault:status", s.srv.Status())
 	}
 	return nil
 }
@@ -588,7 +601,7 @@ func openOSPath(target string) error {
 	case "darwin":
 		return exec.Command("open", target).Start()
 	case "windows":
-		return exec.Command("cmd", "/c", "start", "", target).Start()
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
 	default:
 		return exec.Command("xdg-open", target).Start()
 	}

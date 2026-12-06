@@ -289,7 +289,13 @@ export function SettingsDialog({
 
                 {m.downloading ? (
                   <div className="space-y-1">
-                    <div className="h-1.5 w-full rounded-full bg-selection overflow-hidden">
+                    <div
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(m.percent)}
+                      className="h-1.5 w-full rounded-full bg-selection overflow-hidden"
+                    >
                       <div
                         className="h-full bg-ink transition-all duration-150"
                         style={{ width: `${Math.min(100, Math.max(2, Math.round(m.percent)))}%` }}

@@ -66,14 +66,18 @@ export class UIZoomController {
       e.preventDefault();
 
       const now = performance.now();
-      if (now - lastWheelEventAt > 250) {
+      if (now - lastWheelEventAt > 500) {
         wheelAccum = 0;
       }
       lastWheelEventAt = now;
 
-      let delta = e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY;
-      delta = Math.max(-24, Math.min(24, delta));
-      if (delta === 0) return;
+      if (e.deltaY === 0) return;
+      // Discrete line-mode mouse wheels (deltaMode === 1) step cleanly per notch;
+      // high-frequency pixel trackpad pinch events stay clamped to keep zooming calm.
+      const delta =
+        e.deltaMode === 1
+          ? Math.sign(e.deltaY) * 60
+          : Math.max(-24, Math.min(24, e.deltaY));
 
       if ((delta > 0 && wheelAccum < 0) || (delta < 0 && wheelAccum > 0)) {
         wheelAccum = 0;

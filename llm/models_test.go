@@ -9,12 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func TestModelManagerDownloadResumeAndDelete(t *testing.T) {
 	payloadA := bytes.Repeat([]byte("A"), 2048)
 	payloadB := bytes.Repeat([]byte("B"), 1024)
+
+	var rngMu sync.Mutex
+	var recordedRanges []string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var data []byte
@@ -33,6 +37,9 @@ func TestModelManagerDownloadResumeAndDelete(t *testing.T) {
 			return
 		}
 		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			rngMu.Lock()
+			recordedRanges = append(recordedRanges, rng)
+			rngMu.Unlock()
 			var start int
 			_, _ = fmt.Sscanf(rng, "bytes=%d-", &start)
 			if start >= 0 && start < len(data) {
@@ -49,9 +56,12 @@ func TestModelManagerDownloadResumeAndDelete(t *testing.T) {
 	defer srv.Close()
 
 	dataDir := t.TempDir()
+	var evMu sync.Mutex
 	var events []ModelDownloadEvent
 	mgr := NewModelManager(dataDir, func(ev ModelDownloadEvent) {
+		evMu.Lock()
 		events = append(events, ev)
+		evMu.Unlock()
 	})
 	mgr.SetSpecs([]ModelSpec{
 		{
@@ -83,6 +93,20 @@ func TestModelManagerDownloadResumeAndDelete(t *testing.T) {
 		t.Fatalf("DownloadModel: %v", err)
 	}
 
+	rngMu.Lock()
+	if len(recordedRanges) != 1 || recordedRanges[0] != "bytes=512-" {
+		rngMu.Unlock()
+		t.Fatalf("expected Range bytes=512-, got %v", recordedRanges)
+	}
+	rngMu.Unlock()
+
+	evMu.Lock()
+	if len(events) == 0 || events[len(events)-1].Status != "done" {
+		evMu.Unlock()
+		t.Fatalf("expected final download event status done, got %+v", events)
+	}
+	evMu.Unlock()
+
 	gotA, err := os.ReadFile(filepath.Join(partDir, "model.gguf"))
 	if err != nil || !bytes.Equal(gotA, payloadA) {
 		t.Fatalf("model.gguf mismatch after resume (err=%v, len=%d)", err, len(gotA))
@@ -110,5 +134,11 @@ func TestModelManagerDownloadResumeAndDelete(t *testing.T) {
 	}
 	if mgr.ListModels()[0].Installed {
 		t.Fatalf("expected model to be uninstalled after DeleteModel")
+	}
+	evMu.Lock()
+	last := events[len(events)-1]
+	evMu.Unlock()
+	if last.Status != "deleted" || last.ModelID != ModelE4B {
+		t.Fatalf("expected deleted event, got %+v", last)
 	}
 }

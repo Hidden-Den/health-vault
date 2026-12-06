@@ -155,9 +155,12 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 			converted = true
 		}
 	}
+	var ffErr error
+	var ffOut []byte
 	if !converted {
 		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
-		if err := ff.Run(); err == nil {
+		ffOut, ffErr = ff.CombinedOutput()
+		if ffErr == nil {
 			converted = true
 		}
 	}
@@ -165,13 +168,14 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 		// Pure-Go fallback for JPEG/PNG on Windows or systems without sips/ffmpeg
 		f, err := os.Open(imgPath)
 		if err != nil {
-			return "", fmt.Errorf("open image: %w", err)
+			return "", fmt.Errorf("open image: %w (ffmpeg: %v %s)", err, ffErr, strings.TrimSpace(string(ffOut)))
 		}
 		img, _, decErr := image.Decode(f)
 		f.Close()
 		if decErr != nil {
-			return "", fmt.Errorf("decode image: %w", decErr)
+			return "", fmt.Errorf("decode image: %w (ffmpeg: %v %s)", decErr, ffErr, strings.TrimSpace(string(ffOut)))
 		}
+		img = downscaleImage(img, 1600)
 		var buf bytes.Buffer
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
 			return "", fmt.Errorf("encode jpeg: %w", err)
@@ -183,6 +187,31 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 		return "", fmt.Errorf("read normalized image: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+func downscaleImage(src image.Image, maxDim int) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= maxDim && h <= maxDim || w == 0 || h == 0 {
+		return src
+	}
+	nw, nh := w, h
+	if w >= h {
+		nw = maxDim
+		nh = max(1, h*maxDim/w)
+	} else {
+		nh = maxDim
+		nw = max(1, w*maxDim/h)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		sy := b.Min.Y + y*h/nh
+		for x := 0; x < nw; x++ {
+			sx := b.Min.X + x*w/nw
+			dst.Set(x, y, src.At(sx, sy))
+		}
+	}
+	return dst
 }
 
 // PrepareAudioFile copies and normalizes an audio file to 16kHz mono PCM WAV (max 30s).

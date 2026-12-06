@@ -32,6 +32,7 @@ type ServerStatus struct {
 // ServerManager manages attaching to or spawning local llama-server.
 type ServerManager struct {
 	mu        sync.Mutex
+	cfgMu     sync.RWMutex
 	baseURL   string
 	modelsIni string
 	cmd       *exec.Cmd
@@ -85,19 +86,16 @@ func (m *ServerManager) BaseURL() string { return m.baseURL }
 
 // ModelsIni returns the discovered models.ini path.
 func (m *ServerManager) ModelsIni() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
 	return m.modelsIni
 }
 
 // SetModelsIni sets the models.ini path used when starting llama-server.
 func (m *ServerManager) SetModelsIni(path string) {
-	if path == "" {
-		return
-	}
-	m.mu.Lock()
+	m.cfgMu.Lock()
 	m.modelsIni = path
-	m.mu.Unlock()
+	m.cfgMu.Unlock()
 }
 
 // EnsureRunning attaches to an existing llama-server or spawns one in router mode.
@@ -108,14 +106,15 @@ func (m *ServerManager) EnsureRunning(ctx context.Context) error {
 	if m.isAlive() {
 		return nil
 	}
-	if m.modelsIni == "" {
+	iniPath := m.ModelsIni()
+	if iniPath == "" {
 		return fmt.Errorf("models.ini not found; set HEALTH_VAULT_MODELS_INI")
 	}
 
 	llamaBin := findBinary("llama-server", "/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server")
 	cmd := exec.Command(
 		llamaBin,
-		"--models-preset", m.modelsIni,
+		"--models-preset", iniPath,
 		"--models-max", "1",
 		"--jinja",
 		"--host", "127.0.0.1",
@@ -173,11 +172,16 @@ func (m *ServerManager) Shutdown() {
 
 // Status queries /v1/models to report server health and active model.
 func (m *ServerManager) Status() ServerStatus {
+	owned := false
+	if m.mu.TryLock() {
+		owned = m.owned
+		m.mu.Unlock()
+	}
 	st := ServerStatus{
 		BaseURL:      m.baseURL,
 		Models:       []string{ModelE4B, Model26B},
-		ModelsIni:    m.modelsIni,
-		OwnedProcess: m.owned,
+		ModelsIni:    m.ModelsIni(),
+		OwnedProcess: owned,
 	}
 	req, err := http.NewRequest(http.MethodGet, m.baseURL+"/v1/models", nil)
 	if err != nil {

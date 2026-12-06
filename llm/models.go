@@ -261,13 +261,14 @@ func (m *ModelManager) SyncModelsIni() (string, error) {
 		sb.WriteString("min-p = 0.0\n")
 		sb.WriteString(fmt.Sprintf("load-on-startup = %v\n", sp.LoadOnStartup))
 	}
+	iniPath := filepath.Join(m.dataDir, "models.ini")
 	if installedCount == 0 {
+		_ = os.Remove(iniPath)
 		return "", nil
 	}
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return "", err
 	}
-	iniPath := filepath.Join(m.dataDir, "models.ini")
 	if err := os.WriteFile(iniPath, []byte(sb.String()), 0o644); err != nil {
 		return "", err
 	}
@@ -436,6 +437,10 @@ func (m *ModelManager) downloadFileWithResume(
 			totalBytes += resp.ContentLength
 		}
 	case http.StatusRequestedRangeNotSatisfiable:
+		if expectedFileBytes > 0 && offset != expectedFileBytes {
+			_ = os.Remove(partPath)
+			return 0, fmt.Errorf("размер %s не совпадает (%d != %d)", f.Name, offset, expectedFileBytes)
+		}
 		if err := os.Rename(partPath, dst); err != nil {
 			return 0, err
 		}
@@ -487,6 +492,9 @@ func (m *ModelManager) downloadFileWithResume(
 
 	if err := out.Close(); err != nil {
 		return 0, err
+	}
+	if expectedFileBytes > 0 && offset != expectedFileBytes {
+		return 0, fmt.Errorf("неполная загрузка %s (%d из %d байт)", f.Name, offset, expectedFileBytes)
 	}
 	if err := os.Rename(partPath, dst); err != nil {
 		return 0, err

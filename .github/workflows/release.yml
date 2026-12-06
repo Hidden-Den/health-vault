@@ -23,8 +23,11 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - id: v
+        env:
+          RAW_REF: ${{ github.ref_name }}
         run: |
-          raw="${GITHUB_REF_NAME:-v0.2.0}"
+          raw="${RAW_REF:-v0.2.0}"
+          raw="${raw//\//-}"
           echo "version=${raw#v}" >> "$GITHUB_OUTPUT"
 
   macos:
@@ -52,19 +55,29 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install task
+        env:
+          GOTOOLCHAIN: auto
         run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
 
       - name: Install wails3
+        env:
+          GOTOOLCHAIN: auto
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
 
-      - name: Package Health Vault.app
-        run: wails3 task darwin:package
+      - name: Set bundle version & package Health Vault.app
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${RELEASE_VERSION}" build/darwin/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RELEASE_VERSION}" build/darwin/Info.plist
+          wails3 task darwin:package
 
       - name: Create DMG and ZIP
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          ver="${{ needs.version.outputs.version }}"
-          ditto -c -k --sequesterRsrc --keepParent "bin/health-vault.app" "bin/health-vault-${ver}-macos-arm64.app.zip"
-          hdiutil create -volname "Health Vault" -srcfolder "bin/health-vault.app" -ov -format UDZO "bin/health-vault-${ver}-macos-arm64.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "bin/health-vault.app" "bin/health-vault-${RELEASE_VERSION}-macos-arm64.app.zip"
+          hdiutil create -volname "Health Vault" -srcfolder "bin/health-vault.app" -ov -format UDZO "bin/health-vault-${RELEASE_VERSION}-macos-arm64.dmg"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -97,9 +110,13 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install task
+        env:
+          GOTOOLCHAIN: auto
         run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
 
       - name: Install wails3
+        env:
+          GOTOOLCHAIN: auto
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
 
       - name: Portable NSIS
@@ -120,12 +137,23 @@ jobs:
           }
           Add-Content $env:GITHUB_PATH $dir
 
-      - name: Build Windows installer & binary
-        run: wails3 task windows:package
+      - name: Set Windows version & build installer
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ver = $env:RELEASE_VERSION
+          if ($ver -match '^\d+\.\d+\.\d+') {
+            $numVer = $Matches[0]
+            (Get-Content build\windows\info.json) -replace '"0\.2\.0"', "`"$numVer`"" | Set-Content build\windows\info.json
+            (Get-Content build\windows\nsis\wails_tools.nsh) -replace '"0\.2\.0"', "`"$numVer`"" | Set-Content build\windows\nsis\wails_tools.nsh
+          }
+          wails3 task windows:package
 
       - name: Prepare Windows release assets
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $ver = "${{ needs.version.outputs.version }}"
+          $ver = $env:RELEASE_VERSION
           Move-Item "bin\health-vault-amd64-installer.exe" "bin\health-vault-$ver-windows-amd64-setup.exe"
           Copy-Item "bin\health-vault.exe" "bin\health-vault-$ver-windows-amd64.exe"
 
