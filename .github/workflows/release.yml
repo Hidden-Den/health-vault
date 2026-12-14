@@ -112,10 +112,6 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -125,6 +121,7 @@ jobs:
         with:
           task-version: ${{ env.TASK_VERSION }}
           wails-version: ${{ env.WAILS_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
 
       - name: Set bundle version & package Health Vault.app
         env:
@@ -207,10 +204,6 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -220,6 +213,7 @@ jobs:
         with:
           task-version: ${{ env.TASK_VERSION }}
           wails-version: ${{ env.WAILS_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
 
       - name: Portable NSIS (atomic local tool cache)
         env:
