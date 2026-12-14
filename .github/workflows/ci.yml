@@ -6,9 +6,11 @@ on:
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -17,17 +19,20 @@ permissions:
 env:
   WAILS_VERSION: v3.1.0
   TASK_VERSION: v3.54.0
-  NODE_VERSION: "24"
+  NODE_VERSION: "24.22.3"
   PNPM_VERSION: "12.23.0"
+  DO_NOT_TRACK: "1"
 
 jobs:
   macos:
     name: macOS ARM64
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
 
       - uses: actions/setup-go@v7
         with:
@@ -41,16 +46,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Install task
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
-
-      - name: Install wails3
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+      - uses: ./.github/actions/ensure-go-tools
+        with:
+          task-version: ${{ env.TASK_VERSION }}
+          wails-version: ${{ env.WAILS_VERSION }}
 
       - name: Build macOS app
         run: wails3 task darwin:package
@@ -58,15 +59,20 @@ jobs:
       - name: Go vet & test
         run: |
           go vet ./...
-          go test ./...
+          go test -vet=off ./...
 
   windows:
     name: Windows X64
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Windows]
-    timeout-minutes: 30
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
 
       - uses: actions/setup-go@v7
         with:
@@ -80,16 +86,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Install task
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
-
-      - name: Install wails3
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+      - uses: ./.github/actions/ensure-go-tools
+        with:
+          task-version: ${{ env.TASK_VERSION }}
+          wails-version: ${{ env.WAILS_VERSION }}
 
       - name: Build Windows binary
         run: wails3 task windows:build
@@ -98,4 +100,4 @@ jobs:
         run: go vet ./...
 
       - name: Go test
-        run: go test ./...
+        run: go test -vet=off ./...

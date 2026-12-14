@@ -1,0 +1,105 @@
+name: Ensure cached Go CLI tools
+description: >-
+  Installs pinned task and wails3 CLIs into versioned directories inside
+  RUNNER_TOOL_CACHE using atomic directory swaps so warm runners skip `go install`.
+
+inputs:
+  task-version:
+    description: Exact version of github.com/go-task/task/v3/cmd/task
+    required: true
+  wails-version:
+    description: Exact version of github.com/wailsapp/wails/v3/cmd/wails3
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure task & wails3 (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        TASK_VERSION: ${{ inputs.task-version }}
+        WAILS_VERSION: ${{ inputs.wails-version }}
+      run: |
+        set -euo pipefail
+        TOOLS_ROOT="${RUNNER_TOOL_CACHE}/go-tools"
+        mkdir -p "$TOOLS_ROOT"
+        find "$TOOLS_ROOT" -maxdepth 1 -name '.*.tmp-*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+
+        ensure_tool() {
+          local name="$1" pkg="$2" ver="$3"
+          local dir="${TOOLS_ROOT}/${name}-${ver}"
+          local bin="${dir}/${name}"
+          if [ ! -x "$bin" ]; then
+            local tmp
+            tmp="$(mktemp -d "${TOOLS_ROOT}/.${name}-${ver}.tmp-XXXXXX")"
+            if ! GOTOOLCHAIN=auto GOBIN="$tmp" go install "${pkg}@${ver}"; then
+              rm -rf "$tmp"
+              return 1
+            fi
+            if mv -T "$tmp" "$dir" 2>/dev/null; then
+              :
+            elif [ ! -d "$dir" ] && mv "$tmp" "$dir" 2>/dev/null; then
+              rm -rf "${dir}/$(basename "$tmp")"
+            else
+              rm -rf "$tmp"
+            fi
+          fi
+          [ -x "$bin" ]
+        }
+
+        ensure_tool task   github.com/go-task/task/v3/cmd/task       "$TASK_VERSION"  & p1=$!
+        ensure_tool wails3 github.com/wailsapp/wails/v3/cmd/wails3   "$WAILS_VERSION" & p2=$!
+        fail=0
+        wait "$p1" || fail=1
+        wait "$p2" || fail=1
+        if [ "$fail" -ne 0 ]; then exit "$fail"; fi
+
+        {
+          echo "${TOOLS_ROOT}/task-${TASK_VERSION}"
+          echo "${TOOLS_ROOT}/wails3-${WAILS_VERSION}"
+        } >> "$GITHUB_PATH"
+
+    - name: Ensure task & wails3 (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        TASK_VERSION: ${{ inputs.task-version }}
+        WAILS_VERSION: ${{ inputs.wails-version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $toolsRoot = Join-Path $env:RUNNER_TOOL_CACHE 'go-tools'
+        New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
+        Get-ChildItem -Path $toolsRoot -Directory -Force -Filter '.*.tmp-*' -ErrorAction SilentlyContinue |
+          Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-24) } |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+        function Ensure-GoTool([string]$Name, [string]$Pkg, [string]$Ver) {
+          $dir = Join-Path $toolsRoot "$Name-$Ver"
+          $bin = Join-Path $dir "$Name.exe"
+          if (-not (Test-Path $bin)) {
+            $tmp = Join-Path $toolsRoot ".$Name-$Ver.tmp-$([guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            try {
+              $env:GOTOOLCHAIN = 'auto'
+              $env:GOBIN = $tmp
+              go install "$Pkg@$Ver"
+              if ($LASTEXITCODE -ne 0) { throw "go install $Name@$Ver failed" }
+              if (-not (Test-Path $dir)) {
+                try {
+                  Move-Item -Path $tmp -Destination $dir -ErrorAction Stop
+                } catch {
+                  if (-not (Test-Path $bin)) { throw }
+                }
+              }
+            } finally {
+              Remove-Item Env:GOBIN -ErrorAction SilentlyContinue
+              Remove-Item Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
+              if (Test-Path $tmp) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp }
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+        }
+
+        Ensure-GoTool 'task'   'github.com/go-task/task/v3/cmd/task'     $env:TASK_VERSION
+        Ensure-GoTool 'wails3' 'github.com/wailsapp/wails/v3/cmd/wails3' $env:WAILS_VERSION
