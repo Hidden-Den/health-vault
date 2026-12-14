@@ -3,7 +3,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/actions/**"
+      - "build/**"
+      - "Taskfile.yml"
   workflow_dispatch:
+
+# Never cancel a tag release mid-upload; cancel superseded PR dry-runs.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -11,62 +22,110 @@ permissions:
 env:
   WAILS_VERSION: v3.1.0
   TASK_VERSION: v3.54.0
-  NODE_VERSION: "24"
+  NODE_VERSION: "24.22.3"
   PNPM_VERSION: "12.23.0"
+  DO_NOT_TRACK: "1"
 
 jobs:
-  version:
-    name: Resolve version
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+  # Phase 1: Resolve version and (on tags) create/reuse ONE Draft Release (~2s, no checkout)
+  prepare:
+    name: Prepare Release
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 5
+    permissions:
+      contents: write
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ steps.init.outputs.version }}
+      tag: ${{ steps.init.outputs.tag }}
+      release_id: ${{ steps.init.outputs.release_id }}
     steps:
-      - id: v
+      - id: init
         env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
           RAW_REF: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           raw="${RAW_REF:-v0.2.0}"
           raw="${raw//\//-}"
-          echo "version=${raw#v}" >> "$GITHUB_OUTPUT"
+          ver="${raw#v}"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
 
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Dry-run build for version=${ver} (no release created)."
+            exit 0
+          fi
+
+          TAG="$RAW_REF"
+          # Fail fast if an immutable published release already exists for this tag
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release ${TAG} is already published and immutable."
+            exit 1
+          fi
+
+          # Reuse existing draft on retry; reject ambiguous duplicate drafts
+          DRAFTS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            | jq --arg t "$TAG" '[.[] | select(.draft == true and .tag_name == $t)]')"
+          COUNT="$(jq 'length' <<<"$DRAFTS")"
+          if [ "$COUNT" -gt 1 ]; then
+            echo "::error::Found ${COUNT} draft releases for ${TAG}. Delete duplicates before retrying."
+            exit 1
+          elif [ "$COUNT" -eq 1 ]; then
+            RELEASE_ID="$(jq -r '.[0].id' <<<"$DRAFTS")"
+          else
+            IS_PRE="false"
+            [[ "$TAG" == *-* ]] && IS_PRE="true"
+            RELEASE_ID="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f name="Health Vault ${TAG}" \
+              -F draft=true \
+              -F prerelease="$IS_PRE" \
+              -F generate_release_notes=true \
+              --jq '.id')"
+          fi
+          printf 'tag=%s\nrelease_id=%s\n' "$TAG" "$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+  # Phase 2a: macOS ARM64 — package DMG + ZIP and upload directly to Draft Release
   macos:
     name: Build macOS ARM64
-    needs: version
+    needs: prepare
+    if: >-
+      !failure() && !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 30
     concurrency:
       group: dmg-macos-hv
       cancel-in-progress: false
+    permissions:
+      contents: write
+    outputs:
+      checksums: ${{ steps.pkg.outputs.lines }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Install task
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
-
-      - name: Install wails3
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+      - uses: ./.github/actions/ensure-go-tools
+        with:
+          task-version: ${{ env.TASK_VERSION }}
+          wails-version: ${{ env.WAILS_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
 
       - name: Set bundle version & package Health Vault.app
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           num_ver="${RELEASE_VERSION%%-*}"
           if ! [[ "$num_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then num_ver="0.2.0"; fi
@@ -74,75 +133,130 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${num_ver}" build/darwin/Info.plist
           wails3 task darwin:package
 
-      - name: Create DMG and ZIP
+      - name: Create DMG, ZIP & SHA-256 checksums
+        id: pkg
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          ditto -c -k --sequesterRsrc --keepParent "bin/health-vault.app" "bin/health-vault-${RELEASE_VERSION}-macos-arm64.app.zip"
-          hdiutil create -volname "Health Vault" -srcfolder "bin/health-vault.app" -ov -format UDZO "bin/health-vault-${RELEASE_VERSION}-macos-arm64.dmg"
+          set -euo pipefail
+          zip="health-vault-${RELEASE_VERSION}-macos-arm64.app.zip"
+          dmg="health-vault-${RELEASE_VERSION}-macos-arm64.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "bin/health-vault.app" "bin/${zip}"
+          hdiutil create -volname "Health Vault" -srcfolder "bin/health-vault.app" -ov -format UDZO "bin/${dmg}"
+          {
+            echo "lines<<EOF"
+            (cd bin && shasum -a 256 "$zip" "$dmg")
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
+      - name: Upload macOS assets directly to Draft Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          for f in \
+            "bin/health-vault-${RELEASE_VERSION}-macos-arm64.app.zip" \
+            "bin/health-vault-${RELEASE_VERSION}-macos-arm64.dmg"; do
+            for i in 1 2 3; do
+              gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber && break
+              [ "$i" -eq 3 ] && exit 1
+              sleep $((i * 5))
+            done
+          done
+
+      - name: Upload manual dispatch artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
           path: |
             bin/health-vault-*-macos-arm64.dmg
             bin/health-vault-*-macos-arm64.app.zip
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
 
+  # Phase 2b: Windows X64 — package NSIS + portable EXE and upload directly to Draft Release
   windows:
     name: Build Windows X64
-    needs: version
+    needs: prepare
+    if: >-
+      !failure() && !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Windows]
     timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      checksums: ${{ steps.pkg.outputs.lines }}
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
-      - name: Install task
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/go-task/task/v3/cmd/task@${{ env.TASK_VERSION }}
+      - uses: ./.github/actions/ensure-go-tools
+        with:
+          task-version: ${{ env.TASK_VERSION }}
+          wails-version: ${{ env.WAILS_VERSION }}
+          pnpm-version: ${{ env.PNPM_VERSION }}
 
-      - name: Install wails3
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
-
-      - name: Portable NSIS
+      - name: Portable NSIS (atomic local tool cache)
         env:
           NSIS_VERSION: "3.13"
           NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
         run: |
+          $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TOOL_CACHE "nsis"
           $dir = Join-Path $root "nsis-$env:NSIS_VERSION"
           if (-not (Test-Path "$dir\makensis.exe")) {
             New-Item -ItemType Directory -Force $root | Out-Null
-            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
-            Invoke-WebRequest -UserAgent "curl" -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/$env:NSIS_VERSION/nsis-$env:NSIS_VERSION.zip" -OutFile $zip
-            $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
-            if ($hash -ne $env:NSIS_SHA256) { throw "NSIS SHA-256 mismatch: $hash" }
-            Expand-Archive $zip -DestinationPath $root -Force
-            Remove-Item $zip
+            $tmp = Join-Path $root ".nsis-$env:NSIS_VERSION.tmp-$([guid]::NewGuid().ToString('N'))"
+            $zip = Join-Path $env:RUNNER_TEMP "nsis-$([guid]::NewGuid().ToString('N')).zip"
+            try {
+              Invoke-WebRequest -UserAgent "curl" -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/$env:NSIS_VERSION/nsis-$env:NSIS_VERSION.zip" -OutFile $zip
+              $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+              if ($hash -ne $env:NSIS_SHA256) { throw "NSIS SHA-256 mismatch: $hash" }
+              Expand-Archive $zip -DestinationPath $tmp -Force
+              $extracted = Join-Path $tmp "nsis-$env:NSIS_VERSION"
+              if (-not (Test-Path $dir)) {
+                try {
+                  Move-Item -Path $extracted -Destination $dir -ErrorAction Stop
+                } catch {
+                  if (-not (Test-Path "$dir\makensis.exe")) { throw }
+                }
+              }
+            } finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue $zip
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+            }
           }
           Add-Content $env:GITHUB_PATH $dir
 
       - name: Set Windows version & build installer
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisTmp = Join-Path $env:RUNNER_TEMP "rel-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
+          New-Item -ItemType Directory -Force -Path $nsisTmp | Out-Null
+          $env:TEMP = $nsisTmp
+          $env:TMP  = $nsisTmp
+
           $ver = $env:RELEASE_VERSION
           if ($ver -match '^\d+\.\d+\.\d+') {
             $numVer = $Matches[0]
@@ -150,42 +264,112 @@ jobs:
             (Get-Content build\windows\nsis\wails_tools.nsh) -replace '"0\.2\.0"', "`"$numVer`"" | Set-Content build\windows\nsis\wails_tools.nsh
           }
           wails3 task windows:package
+          if ($LASTEXITCODE -ne 0) { throw "wails3 task windows:package failed" }
 
-      - name: Prepare Windows release assets
+      - name: Prepare Windows assets & SHA-256 checksums
+        id: pkg
         env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = $env:RELEASE_VERSION
-          Move-Item "bin\health-vault-amd64-installer.exe" "bin\health-vault-$ver-windows-amd64-setup.exe"
-          Copy-Item "bin\health-vault.exe" "bin\health-vault-$ver-windows-amd64.exe"
+          $setup = "bin\health-vault-$ver-windows-amd64-setup.exe"
+          $exe   = "bin\health-vault-$ver-windows-amd64.exe"
+          Move-Item -Force "bin\health-vault-amd64-installer.exe" $setup
+          Copy-Item -Force "bin\health-vault.exe" $exe
 
-      - uses: actions/upload-artifact@v7
+          $lines = foreach ($f in @($setup, $exe)) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLowerInvariant()
+            "$h  $(Split-Path -Leaf $f)"
+          }
+          $payload = "lines<<EOF`n" + ($lines -join "`n") + "`nEOF`n"
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, $payload, [Text.UTF8Encoding]::new($false))
+
+      - name: Upload Windows assets directly to Draft Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          foreach ($f in @(
+            "bin\health-vault-$ver-windows-amd64-setup.exe",
+            "bin\health-vault-$ver-windows-amd64.exe"
+          )) {
+            for ($i = 1; $i -le 3; $i++) {
+              gh release upload $env:TAG $f --repo $env:GITHUB_REPOSITORY --clobber
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($i -eq 3) { exit 1 }
+              Start-Sleep -Seconds ($i * 5)
+            }
+          }
+
+      - name: Upload manual dispatch artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: windows-amd64
           path: |
             bin/health-vault-*-windows-amd64-setup.exe
             bin/health-vault-*-windows-amd64.exe
-          retention-days: 7
+          retention-days: 1
           if-no-files-found: error
 
+      - name: Clean temp dir
+        if: always()
+        run: |
+          $nsisTmp = Join-Path $env:RUNNER_TEMP "rel-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
+          if (Test-Path $nsisTmp) { Remove-Item -Recurse -Force $nsisTmp }
+
+  # Phase 3: Verify all uploaded assets, attach SHA256SUMS.txt, publish atomically (~2s)
   release:
-    name: Publish GitHub Release
+    name: Verify & Publish Release
     if: github.ref_type == 'tag'
-    needs: [version, macos, windows]
+    needs: [prepare, macos, windows]
     runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 5
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      SUM_MAC: ${{ needs.macos.outputs.checksums }}
+      SUM_WIN: ${{ needs.windows.outputs.checksums }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Merge SHA256SUMS.txt, verify assets uploaded, publish atomically
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "Health Vault ${GITHUB_REF_NAME}" \
-            --generate-notes
+          set -euo pipefail
+          SUMS="${RUNNER_TEMP}/SHA256SUMS.txt"
+          printf '%s\n%s\n' "$SUM_MAC" "$SUM_WIN" \
+            | sed '/^$/d' | LC_ALL=C sort -k2 > "$SUMS"
+          test -s "$SUMS"
+
+          # Verify every expected asset reached state == "uploaded" before immutable lock
+          ASSETS="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
+          while read -r _hash filename; do
+            state="$(jq -r --arg n "$filename" '.[] | select(.name == $n) | .state' <<<"$ASSETS")"
+            if [ "$state" != "uploaded" ]; then
+              echo "::error::Asset '${filename}' missing or incomplete (state='${state:-missing}')."
+              exit 1
+            fi
+          done < "$SUMS"
+
+          for i in 1 2 3; do
+            gh release upload "$TAG" "$SUMS" --repo "$GITHUB_REPOSITORY" --clobber && break
+            [ "$i" -eq 3 ] && exit 1
+            sleep $((i * 5))
+          done
+
+          SUMS_STATE="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" \
+            | jq -r '.[] | select(.name == "SHA256SUMS.txt") | .state')"
+          if [ "$SUMS_STATE" != "uploaded" ]; then
+            echo "::error::SHA256SUMS.txt incomplete (state='${SUMS_STATE:-missing}')."
+            exit 1
+          fi
+
+          # Atomic flip locks tag + assets under GitHub Immutable Releases
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false >/dev/null
+          echo "Published Health Vault ${TAG} (ID ${RELEASE_ID})."
