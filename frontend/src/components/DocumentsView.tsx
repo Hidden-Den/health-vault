@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type Biomarker, type Document, type DocumentPreview } from "../lib/api";
+import { MarkdownContent } from "./MarkdownContent";
 import { FlagBadge, docTypeLabel, formatRefRange } from "./StatusBadge";
 
 interface DocumentsViewProps {
@@ -377,9 +378,7 @@ export function DocumentsView({
             ) : activeDoc.summary_ru ? (
               <section className="rounded-xl border border-hairline bg-canvas p-4 space-y-1.5">
                 <h2 className="text-xs font-semibold text-ink">Объяснение</h2>
-                <p className="text-xs text-ink-soft leading-relaxed whitespace-pre-line">
-                  {activeDoc.summary_ru}
-                </p>
+                <MarkdownContent content={activeDoc.summary_ru} className="text-xs text-ink-soft" />
               </section>
             ) : null}
 

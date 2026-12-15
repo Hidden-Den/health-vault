@@ -1,6 +1,7 @@
 import { Send } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type ChatMessage } from "../lib/api";
+import { MarkdownContent } from "./MarkdownContent";
 
 interface ChatViewProps {
   model: string;
@@ -92,15 +93,17 @@ export function ChatView({
                     <summary className="cursor-pointer text-ink-muted select-none">
                       Ход рассуждений
                     </summary>
-                    <p className="mt-2 text-[11px] text-ink-muted whitespace-pre-line leading-relaxed">
-                      {m.reasoning_content}
-                    </p>
+                    <MarkdownContent content={m.reasoning_content} muted className="mt-2" />
                   </details>
                 ) : null}
 
-                <div className="text-xs text-ink leading-relaxed whitespace-pre-line">
-                  {m.content}
-                </div>
+                {m.role === "user" ? (
+                  <div className="text-xs text-ink leading-relaxed whitespace-pre-wrap">
+                    {m.content}
+                  </div>
+                ) : (
+                  <MarkdownContent content={m.content} className="text-xs text-ink" />
+                )}
               </div>
             ))}
 
