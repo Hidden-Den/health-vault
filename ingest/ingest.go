@@ -83,17 +83,34 @@ func PrepareDocument(dataDir, srcPath string) (PreparedDocument, error) {
 	}
 }
 
-func findGhostscript() string {
-	names := []string{"gs"}
-	if runtime.GOOS == "windows" {
-		names = []string{"gswin64c", "gswin32c", "gs"}
-	}
+func findTool(names []string, darwinFallbacks ...string) string {
 	for _, n := range names {
 		if p, err := exec.LookPath(n); err == nil {
 			return p
 		}
 	}
-	return "gs"
+	if runtime.GOOS == "darwin" {
+		for _, p := range darwinFallbacks {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+	if len(names) > 0 {
+		return names[0]
+	}
+	return ""
+}
+
+func findGhostscript() string {
+	if runtime.GOOS == "windows" {
+		return findTool([]string{"gswin64c", "gswin32c", "gs"})
+	}
+	return findTool([]string{"gs"}, "/opt/homebrew/bin/gs", "/usr/local/bin/gs")
+}
+
+func findFFmpeg() string {
+	return findTool([]string{"ffmpeg"}, "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
 }
 
 func preparePDF(pdfPath string) (PreparedDocument, error) {
@@ -159,7 +176,7 @@ func normalizeImageToJPEG(imgPath string) (string, error) {
 	var ffErr error
 	var ffOut []byte
 	if !converted {
-		ff := exec.Command("ffmpeg", "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
+		ff := exec.Command(findFFmpeg(), "-y", "-i", imgPath, "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", tmpOut)
 		ffOut, ffErr = ff.CombinedOutput()
 		if ffErr == nil {
 			converted = true
@@ -269,7 +286,7 @@ func normalizeToWAV16k(dataDir, inPath string) (string, error) {
 		return "", err
 	}
 	outPath := filepath.Join(filesDir, uuid.NewString()+".wav")
-	cmd := exec.Command("ffmpeg", "-y", "-i", inPath, "-t", "30", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outPath)
+	cmd := exec.Command(findFFmpeg(), "-y", "-i", inPath, "-t", "30", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("ffmpeg normalize wav: %w (%s)", err, string(out))
 	}
