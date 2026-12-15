@@ -2,6 +2,7 @@ import { FolderOpen, Mic, Square, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type VoiceNote } from "../lib/api";
 import { startMicRecording, type MicRecorder } from "../lib/audio";
+import { MarkdownContent } from "./MarkdownContent";
 import { severityLabel } from "./StatusBadge";
 
 interface VoiceViewProps {
@@ -201,7 +202,9 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
                 )}
               </div>
 
-              {n.summary_ru ? <p className="text-xs font-medium text-ink">{n.summary_ru}</p> : null}
+              {n.summary_ru ? (
+                <MarkdownContent content={n.summary_ru} className="text-xs font-medium text-ink" />
+              ) : null}
               <p className="text-xs text-ink-soft leading-relaxed">{n.transcript}</p>
 
               {(n.symptoms?.length ?? 0) > 0 ? (

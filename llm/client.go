@@ -290,7 +290,26 @@ func (c *Client) TranscribeVoiceNote(ctx context.Context, wavPath string) (Parse
 		return ParsedVoiceNote{}, fmt.Errorf("read wav: %w", err)
 	}
 	b64 := base64.StdEncoding.EncodeToString(audioBytes)
-	prompt := `Transcribe this voice symptom note verbatim, then extract symptoms, severity (mild, moderate, or severe), and a brief Russian summary. Reply ONLY with JSON: {"transcript":"...","symptoms":["..."],"severity":"mild","summary_ru":"..."}.`
+	prompt := "Расшифруй аудиозаметку дословно на языке речи, выдели список симптомов, выраженность (mild, moderate или severe) и краткое резюме на русском. Верни только JSON с полями transcript, symptoms, severity и summary_ru."
+
+	schema := map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "health_vault_voice_note",
+			"strict": true,
+			"schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"transcript": map[string]any{"type": "string"},
+					"symptoms":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"severity":   map[string]any{"type": "string", "enum": []string{"mild", "moderate", "severe"}},
+					"summary_ru": map[string]any{"type": "string"},
+				},
+				"required":             []string{"transcript", "symptoms", "severity", "summary_ru"},
+				"additionalProperties": false,
+			},
+		},
+	}
 
 	// MedGemma 2 audio order: text BEFORE audio
 	payload := map[string]any{
@@ -304,18 +323,24 @@ func (c *Client) TranscribeVoiceNote(ctx context.Context, wavPath string) (Parse
 				},
 			},
 		},
+		"response_format":      schema,
 		"chat_template_kwargs": map[string]any{"enable_thinking": false},
-		"temperature":          1.0,
+		"temperature":          0.4,
 		"top_p":                0.95,
 		"top_k":                64,
-		"max_tokens":           768,
+		"max_tokens":           2048,
 	}
 
+	var serverErr error
 	reply, err := c.chatCompletion(ctx, payload)
-	if err == nil {
-		if parsed, perr := decodeVoiceNote(reply.Content); perr == nil {
+	if err != nil {
+		serverErr = err
+	} else {
+		parsed, perr := decodeVoiceNote(reply.Content)
+		if perr == nil {
 			return parsed, nil
 		}
+		serverErr = perr
 	}
 
 	// Fallback to llama-mtmd-cli (ensure 26B isn't occupying RAM on 24GB Mac)
@@ -325,7 +350,11 @@ func (c *Client) TranscribeVoiceNote(ctx context.Context, wavPath string) (Parse
 		c.srv.Shutdown()
 		defer func() { _ = c.srv.EnsureRunning(context.Background()) }()
 	}
-	return c.transcribeViaCLI(ctx, wavPath, prompt)
+	parsed, cliErr := c.transcribeViaCLI(ctx, wavPath, prompt)
+	if cliErr != nil && serverErr != nil {
+		return ParsedVoiceNote{}, fmt.Errorf("server: %v; cli: %w", serverErr, cliErr)
+	}
+	return parsed, cliErr
 }
 
 func (c *Client) transcribeViaCLI(ctx context.Context, wavPath, prompt string) (ParsedVoiceNote, error) {
@@ -333,21 +362,23 @@ func (c *Client) transcribeViaCLI(ctx context.Context, wavPath, prompt string) (
 	modelPath := filepath.Join(modelsDir, "models", "e4b", "medgemma-2-E4B-it-UD-Q6_K_XL.gguf")
 	mmprojPath := filepath.Join(modelsDir, "models", "e4b", "mmproj-F16.gguf")
 
-	cliBin := findBinary("llama-mtmd-cli", "/opt/homebrew/bin/llama-mtmd-cli")
+	cliBin := findBinary("llama-mtmd-cli", "/opt/homebrew/bin/llama-mtmd-cli", "/usr/local/bin/llama-mtmd-cli")
 	cmd := exec.CommandContext(ctx,
 		cliBin,
 		"-m", modelPath,
 		"--mmproj", mmprojPath,
-		"--jinja", "-n", "512",
-		"--temp", "1.0", "--top-p", "0.95", "--top-k", "64",
+		"--jinja", "-n", "2048",
+		"--temp", "0.4", "--top-p", "0.95", "--top-k", "64",
 		"--audio", wavPath,
 		"-p", prompt,
 	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return ParsedVoiceNote{}, fmt.Errorf("llama-mtmd-cli audio: %w (%s)", err, string(out))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return ParsedVoiceNote{}, fmt.Errorf("llama-mtmd-cli audio: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
-	return decodeVoiceNote(string(out))
+	return decodeVoiceNote(stdout.String())
 }
 
 func decodeVoiceNote(raw string) (ParsedVoiceNote, error) {
@@ -416,14 +447,70 @@ func (c *Client) ChatWithVault(ctx context.Context, model string, thinking bool,
 
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
 
-func extractJSONObject(raw string) string {
-	if m := jsonFenceRe.FindStringSubmatch(raw); len(m) == 2 {
-		return m[1]
+// extractJSONObjects scans raw for balanced top-level JSON objects (respecting string literals and escapes).
+func extractJSONObjects(raw string) []string {
+	var objects []string
+	depth := 0
+	start := -1
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+
+		switch ch {
+		case '"':
+			if depth > 0 {
+				inString = true
+			}
+		case '{':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 && start != -1 {
+					objects = append(objects, raw[start:i+1])
+					start = -1
+				}
+			}
+		}
 	}
-	start := strings.Index(raw, "{")
-	end := strings.LastIndex(raw, "}")
-	if start != -1 && end > start {
-		return raw[start : end+1]
+	return objects
+}
+
+func extractJSONObject(raw string) string {
+	// Prefer the last valid balanced JSON object so echoed prompts or logs earlier in output are ignored.
+	objs := extractJSONObjects(raw)
+	for i := len(objs) - 1; i >= 0; i-- {
+		if json.Valid([]byte(objs[i])) {
+			return objs[i]
+		}
+	}
+	matches := jsonFenceRe.FindAllStringSubmatch(raw, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		if len(matches[i]) == 2 && json.Valid([]byte(matches[i][1])) {
+			return matches[i][1]
+		}
+	}
+	if len(objs) > 0 {
+		return objs[len(objs)-1]
 	}
 	return strings.TrimSpace(raw)
 }

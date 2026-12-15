@@ -36,3 +36,24 @@ func TestDecodeVoiceNoteWithThoughtPrefix(t *testing.T) {
 		t.Fatalf("unexpected voice note: %+v", vn)
 	}
 }
+
+func TestDecodeVoiceNoteWithPromptEchoAndTrailingPeriod(t *testing.T) {
+	raw := `llama_mtmd_cli log {noise}
+Transcribe this voice symptom note verbatim. Reply ONLY with JSON: {"transcript":"...","symptoms":["..."],"severity":"mild","summary_ru":"..."}.
+{"transcript":"Болит голова с утра","symptoms":["головная боль"],"severity":"moderate","summary_ru":"Головная боль с утра."}`
+	vn, err := decodeVoiceNote(raw)
+	if err != nil {
+		t.Fatalf("decodeVoiceNote failed on echoed prompt: %v", err)
+	}
+	if vn.Transcript != "Болит голова с утра" || vn.Severity != "moderate" || len(vn.Symptoms) != 1 {
+		t.Fatalf("unexpected voice note: %+v", vn)
+	}
+}
+
+func TestExtractJSONObjectWithBracesInStrings(t *testing.T) {
+	raw := `prefix {"old": "ignore } brace"} middle {"transcript": "test {braces} \"quoted\"", "symptoms": [], "severity": "mild", "summary_ru": "ok"}`
+	got := extractJSONObject(raw)
+	if got != `{"transcript": "test {braces} \"quoted\"", "symptoms": [], "severity": "mild", "summary_ru": "ok"}` {
+		t.Fatalf("unexpected extracted JSON: %s", got)
+	}
+}
