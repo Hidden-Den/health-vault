@@ -1,18 +1,21 @@
 import { FolderOpen, Mic, Square, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, type VoiceNote } from "../lib/api";
+import { api, type HealthCase, type VoiceNote } from "../lib/api";
 import { startMicRecording, type MicRecorder } from "../lib/audio";
 import { MarkdownContent } from "./MarkdownContent";
 import { severityLabel } from "./StatusBadge";
 
 interface VoiceViewProps {
+  caseId?: number | null;
+  cases?: HealthCase[];
   refreshTick: number;
   onChanged: () => void;
   onError: (err: unknown) => void;
 }
 
-export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
+export function VoiceView({ caseId = null, cases = [], refreshTick, onChanged, onError }: VoiceViewProps) {
   const [notes, setNotes] = useState<VoiceNote[]>([]);
+  const [caseFilter, setCaseFilter] = useState<string>("all");
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -21,8 +24,9 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    api.listVoiceNotes().then(setNotes).catch(onError);
-  }, [refreshTick]);
+    const req = caseId ? api.listVoiceNotesByCase(caseId) : api.listVoiceNotes();
+    req.then(setNotes).catch(onError);
+  }, [caseId, refreshTick]);
 
   useEffect(() => {
     return () => {
@@ -42,7 +46,11 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
         const b64 = await recorderRef.current?.stop();
         recorderRef.current = null;
         if (b64) {
-          await api.recordVoiceNote(b64);
+          if (caseId) {
+            await api.recordVoiceNoteToCase(b64, caseId);
+          } else {
+            await api.recordVoiceNote(b64);
+          }
           onChanged();
         }
       } catch (e) {
@@ -77,7 +85,11 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
       const path = await api.pickAudioFile();
       if (!path) return;
       setBusy(true);
-      await api.importVoiceFile(path);
+      if (caseId) {
+        await api.importVoiceFileToCase(path, caseId);
+      } else {
+        await api.importVoiceFile(path);
+      }
       onChanged();
     } catch (e) {
       onError(e);
@@ -95,6 +107,21 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
       onError(e);
     }
   };
+
+  const handleChangeNoteCase = async (noteId: number, nextCaseId: number) => {
+    try {
+      await api.setVoiceNoteCase(noteId, nextCaseId);
+      onChanged();
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const visibleNotes = notes.filter((n) => {
+    if (caseId || caseFilter === "all") return true;
+    if (caseFilter === "none") return !n.case_id;
+    return String(n.case_id ?? "") === caseFilter;
+  });
 
   const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
   const ss = String(seconds % 60).padStart(2, "0");
@@ -121,7 +148,23 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!caseId && cases.length > 0 ? (
+            <select
+              aria-label="Фильтр диктовок по истории"
+              value={caseFilter}
+              onChange={(e) => setCaseFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-paper border border-hairline text-xs text-ink-soft max-w-40"
+            >
+              <option value="all">Все истории</option>
+              <option value="none">Без истории</option>
+              {cases.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <button
             type="button"
             disabled={busy || recording}
@@ -157,20 +200,37 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
       ) : null}
 
       <div className="space-y-3">
-        {notes.length === 0 ? (
+        {visibleNotes.length === 0 ? (
           <div className="rounded-xl border border-hairline bg-canvas p-6 text-center text-xs text-ink-muted">
             Пока нет голосовых заметок.
           </div>
         ) : (
-          notes.map((n) => (
+          visibleNotes.map((n) => (
             <article key={n.id} className="rounded-xl border border-hairline bg-canvas p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-ink-muted tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted tabular-nums">
                   <span>{n.recorded_at.slice(0, 16).replace("T", " ")}</span>
                   <span className="px-2 py-0.5 rounded bg-paper border border-hairline text-[11px] text-ink-soft">
                     {severityLabel(n.severity)}
                   </span>
                 </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {cases.length > 0 ? (
+                    <select
+                      aria-label="История диктовки"
+                      value={n.case_id ? String(n.case_id) : "0"}
+                      onChange={(e) => void handleChangeNoteCase(n.id, Number(e.target.value))}
+                      className="px-2 py-0.5 rounded-md bg-paper border border-hairline text-[11px] text-ink-soft max-w-40"
+                    >
+                      <option value="0">Без истории</option>
+                      {cases.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
 
                 {confirmId === n.id ? (
                   <div className="flex items-center gap-1">
@@ -200,6 +260,7 @@ export function VoiceView({ refreshTick, onChanged, onError }: VoiceViewProps) {
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 )}
+                </div>
               </div>
 
               {n.summary_ru ? (

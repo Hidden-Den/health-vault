@@ -5,24 +5,50 @@ import (
 	"strings"
 )
 
-// SearchResult holds matches across documents, biomarkers, and voice notes.
+// SearchResult holds matches across cases, chat threads, documents, biomarkers, and voice notes.
 type SearchResult struct {
-	Documents  []Document  `json:"documents"`
-	Biomarkers []Biomarker `json:"biomarkers"`
-	VoiceNotes []VoiceNote `json:"voice_notes"`
+	Cases       []HealthCase `json:"cases"`
+	ChatThreads []ChatThread `json:"chat_threads"`
+	Documents   []Document   `json:"documents"`
+	Biomarkers  []Biomarker  `json:"biomarkers"`
+	VoiceNotes  []VoiceNote  `json:"voice_notes"`
 }
 
 // SearchArchive performs a Unicode-aware case-insensitive search across the vault.
 // Filtering is done in Go because SQLite LOWER() is ASCII-only and misses Cyrillic.
 func (s *Store) SearchArchive(query string) (SearchResult, error) {
 	out := SearchResult{
-		Documents:  []Document{},
-		Biomarkers: []Biomarker{},
-		VoiceNotes: []VoiceNote{},
+		Cases:       []HealthCase{},
+		ChatThreads: []ChatThread{},
+		Documents:   []Document{},
+		Biomarkers:  []Biomarker{},
+		VoiceNotes:  []VoiceNote{},
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return out, nil
+	}
+
+	if cases, err := s.ListCases(); err == nil {
+		for _, c := range cases {
+			if containsFold(c.Title, q) || containsFold(c.Description, q) {
+				out.Cases = append(out.Cases, c)
+				if len(out.Cases) >= 10 {
+					break
+				}
+			}
+		}
+	}
+
+	if threads, err := s.ListChatThreads(nil, true); err == nil {
+		for _, t := range threads {
+			if containsFold(t.Title, q) || containsFold(t.CaseTitle, q) || containsFold(t.LastMessagePreview, q) {
+				out.ChatThreads = append(out.ChatThreads, t)
+				if len(out.ChatThreads) >= 10 {
+					break
+				}
+			}
+		}
 	}
 
 	docs, err := s.ListDocuments("all")

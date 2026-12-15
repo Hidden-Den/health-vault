@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { CaseDialog } from "./components/CaseDialog";
+import { CaseView, type CaseSubTab } from "./components/CaseView";
 import { ChatView } from "./components/ChatView";
 import { CommandPalette } from "./components/CommandPalette";
 import { DocumentsView } from "./components/DocumentsView";
@@ -15,7 +17,7 @@ import {
   api,
   parseAppError,
   type AppError,
-  type ChatMessage,
+  type HealthCase,
   type LockStatus,
   type OverviewStats,
   type ServerStatus,
@@ -54,7 +56,12 @@ export default function App() {
 
   const [chatModel, setChatModel] = useState("medgemma-2-26b-a4b");
   const [chatThinking, setChatThinking] = useState(true);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [cases, setCases] = useState<HealthCase[]>([]);
+  const [activeCaseId, setActiveCaseId] = useState<number | null>(null);
+  const [caseSubTab, setCaseSubTab] = useState<CaseSubTab>("chats");
+  const [selectedThreadId, setSelectedThreadId] = useState<number | null>(null);
+  const [caseDialogOpen, setCaseDialogOpen] = useState(false);
+  const [editingCase, setEditingCase] = useState<HealthCase | null>(null);
   const [lockStatus, setLockStatus] = useState<LockStatus>({
     enabled: false,
     locked: false,
@@ -161,7 +168,7 @@ export default function App() {
       .then(setOverview)
       .catch(handleError)
       .finally(() => setLoading(false));
-    api.listChatMessages().then(setChatMessages).catch(() => {});
+    api.listCases().then(setCases).catch(() => {});
   }, [refreshTick, lockReady, lockStatus.locked]);
 
   useEffect(() => {
@@ -190,13 +197,24 @@ export default function App() {
       if (lockStatus.locked || !paths?.length) return;
       for (const p of paths) {
         try {
-          const res = await api.importDroppedFile(p, settings.default_parse);
+          const scopedCaseId = tab === "case" && activeCaseId ? activeCaseId : 0;
+          const res = await api.importDroppedFileToCase(p, settings.default_parse, scopedCaseId);
           triggerRefresh();
           if (res.kind === "voice") {
-            setTab("voice");
+            if (scopedCaseId > 0) {
+              setCaseSubTab("voice");
+              setTab("case");
+            } else {
+              setTab("voice");
+            }
           } else if (res.document) {
             setSelectedDocId(res.document.id);
-            setTab("documents");
+            if (scopedCaseId > 0) {
+              setCaseSubTab("docs");
+              setTab("case");
+            } else {
+              setTab("documents");
+            }
           }
         } catch (err) {
           handleError(err);
@@ -204,7 +222,7 @@ export default function App() {
       }
     });
     return () => offDrop();
-  }, [lockStatus.locked, settings.default_parse]);
+  }, [lockStatus.locked, settings.default_parse, tab, activeCaseId]);
 
   const handleLoadDemo = async () => {
     try {
@@ -231,10 +249,14 @@ export default function App() {
     void handleSaveSettings({ ...settings, theme: next });
   };
 
-  const handleClearChat = async () => {
+  const handleDeleteCase = async (id: number) => {
     try {
-      await api.clearChat();
-      setChatMessages([]);
+      await api.deleteCase(id);
+      if (activeCaseId === id) {
+        setActiveCaseId(null);
+        setTab("overview");
+      }
+      triggerRefresh();
     } catch (e) {
       handleError(e);
     }
@@ -244,6 +266,7 @@ export default function App() {
     setCmdOpen(false);
     setImportOpen(false);
     setSettingsOpen(false);
+    setCaseDialogOpen(false);
     try {
       const next = await api.lockVault();
       setLockStatus(next);
@@ -252,6 +275,7 @@ export default function App() {
     }
   };
 
+  const activeCase = cases.find((c) => c.id === activeCaseId) ?? null;
   const hasDocs = (overview?.document_count ?? 0) > 0;
 
   if (lockReady && lockStatus.locked) {
@@ -293,10 +317,20 @@ export default function App() {
       <Sidebar
         sidebarRef={sidebarRef}
         tab={tab}
+        cases={cases}
+        activeCaseId={activeCaseId}
         status={status}
         lockEnabled={lockStatus.enabled}
         zoomPct={zoomPct}
         onSelect={setTab}
+        onSelectCase={(id) => {
+          setActiveCaseId(id);
+          setTab("case");
+        }}
+        onNewCase={() => {
+          setEditingCase(null);
+          setCaseDialogOpen(true);
+        }}
         onOpenCommand={() => setCmdOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onLockVault={handleLockVault}
@@ -315,15 +349,10 @@ export default function App() {
           <div className="split-panel flex-1 flex flex-col min-w-0 min-h-0">
             <Header
               tab={tab}
+              caseTitle={activeCase?.title}
               hasDocs={hasDocs}
               progressMsg={progressMsg}
               onOpenImport={() => setImportOpen(true)}
-              chatModel={chatModel}
-              chatThinking={chatThinking}
-              hasChatMessages={chatMessages.length > 0}
-              onChatModelChange={setChatModel}
-              onChatThinkingChange={setChatThinking}
-              onClearChat={handleClearChat}
             />
 
             <main className="main-container flex-1 overflow-y-auto min-w-0 min-h-0">
@@ -346,6 +375,7 @@ export default function App() {
 
               {tab === "documents" ? (
                 <DocumentsView
+                  cases={cases}
                   selectedId={selectedDocId}
                   refreshTick={refreshTick}
                   onSelectId={setSelectedDocId}
@@ -370,6 +400,7 @@ export default function App() {
 
               {tab === "voice" ? (
                 <VoiceView
+                  cases={cases}
                   refreshTick={refreshTick}
                   onChanged={triggerRefresh}
                   onError={handleError}
@@ -378,10 +409,44 @@ export default function App() {
 
               {tab === "chat" ? (
                 <ChatView
+                  selectedThreadId={selectedThreadId}
+                  refreshTick={refreshTick}
                   model={chatModel}
                   thinking={chatThinking}
-                  messages={chatMessages}
-                  onMessagesChange={setChatMessages}
+                  onSelectThreadId={setSelectedThreadId}
+                  onModelChange={setChatModel}
+                  onThinkingChange={setChatThinking}
+                  onChanged={triggerRefresh}
+                  onError={handleError}
+                />
+              ) : null}
+
+              {tab === "case" && activeCase ? (
+                <CaseView
+                  activeCase={activeCase}
+                  cases={cases}
+                  subTab={caseSubTab}
+                  selectedDocId={selectedDocId}
+                  selectedThreadId={selectedThreadId}
+                  refreshTick={refreshTick}
+                  chatModel={chatModel}
+                  chatThinking={chatThinking}
+                  onSubTabChange={setCaseSubTab}
+                  onSelectDocId={setSelectedDocId}
+                  onSelectThreadId={setSelectedThreadId}
+                  onChatModelChange={setChatModel}
+                  onChatThinkingChange={setChatThinking}
+                  onEditCase={() => {
+                    setEditingCase(activeCase);
+                    setCaseDialogOpen(true);
+                  }}
+                  onDeleteCase={handleDeleteCase}
+                  onOpenImport={() => setImportOpen(true)}
+                  onOpenTrend={(canon) => {
+                    setSelectedCanon(canon);
+                    setTab("trends");
+                  }}
+                  onChanged={triggerRefresh}
                   onError={handleError}
                 />
               ) : null}
@@ -409,11 +474,29 @@ export default function App() {
       <ImportDialog
         open={importOpen}
         defaultModel={settings.default_parse}
+        defaultCaseId={tab === "case" ? activeCaseId : null}
+        cases={cases}
         progressMsg={progressMsg}
         onClose={() => setImportOpen(false)}
         onImported={(doc) => {
           setSelectedDocId(doc.id);
-          setTab("documents");
+          if (tab === "case" && doc.case_id && doc.case_id === activeCaseId) {
+            setCaseSubTab("docs");
+          } else {
+            setTab("documents");
+          }
+          triggerRefresh();
+        }}
+        onError={handleError}
+      />
+
+      <CaseDialog
+        open={caseDialogOpen}
+        editing={editingCase}
+        onClose={() => setCaseDialogOpen(false)}
+        onSaved={(saved) => {
+          setActiveCaseId(saved.id);
+          setTab("case");
           triggerRefresh();
         }}
         onError={handleError}
@@ -424,6 +507,24 @@ export default function App() {
         lockEnabled={lockStatus.enabled}
         onClose={() => setCmdOpen(false)}
         onNavigate={setTab}
+        onSelectCase={(id) => {
+          setActiveCaseId(id);
+          setTab("case");
+        }}
+        onSelectThread={(threadId, cId) => {
+          setSelectedThreadId(threadId);
+          if (cId) {
+            setActiveCaseId(cId);
+            setCaseSubTab("chats");
+            setTab("case");
+          } else {
+            setTab("chat");
+          }
+        }}
+        onNewCase={() => {
+          setEditingCase(null);
+          setCaseDialogOpen(true);
+        }}
         onSelectDocument={(id) => {
           setSelectedDocId(id);
           setTab("documents");

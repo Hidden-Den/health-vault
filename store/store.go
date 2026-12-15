@@ -12,9 +12,39 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// HealthCase represents a medical episode, illness, or check-up folder.
+type HealthCase struct {
+	ID          int64  `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Status      string `json:"status"` // active | resolved | archived
+	StartedAt   string `json:"started_at"`
+	EndedAt     string `json:"ended_at"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+	DocCount    int    `json:"doc_count"`
+	VoiceCount  int    `json:"voice_count"`
+	ChatCount   int    `json:"chat_count"`
+}
+
+// ChatThread represents a named conversation thread optionally scoped to a HealthCase.
+type ChatThread struct {
+	ID                   int64  `json:"id"`
+	CaseID               *int64 `json:"case_id"`
+	CaseTitle            string `json:"case_title,omitempty"`
+	Title                string `json:"title"`
+	IncludeGlobalContext bool   `json:"include_global_context"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+	MessageCount         int    `json:"message_count"`
+	LastMessagePreview   string `json:"last_message_preview,omitempty"`
+}
+
 // Document represents an imported medical report, lab result, prescription, or scan.
 type Document struct {
 	ID            int64       `json:"id"`
+	CaseID        *int64      `json:"case_id"`
+	CaseTitle     string      `json:"case_title,omitempty"`
 	Title         string      `json:"title"`
 	DocType       string      `json:"doc_type"` // lab | discharge | prescription | imaging | other
 	DocDate       string      `json:"doc_date"` // YYYY-MM-DD
@@ -60,6 +90,8 @@ type BiomarkerSummary struct {
 // VoiceNote represents a transcribed audio symptom diary entry.
 type VoiceNote struct {
 	ID         int64    `json:"id"`
+	CaseID     *int64   `json:"case_id"`
+	CaseTitle  string   `json:"case_title,omitempty"`
 	RecordedAt string   `json:"recorded_at"`
 	AudioPath  string   `json:"audio_path"`
 	Transcript string   `json:"transcript"`
@@ -69,9 +101,10 @@ type VoiceNote struct {
 	ModelUsed  string   `json:"model_used"`
 }
 
-// ChatMessage represents a persisted message in the grounded archive chat.
+// ChatMessage represents a persisted message in a chat thread.
 type ChatMessage struct {
 	ID               int64  `json:"id"`
+	ThreadID         int64  `json:"thread_id"`
 	Role             string `json:"role"` // user | assistant
 	Content          string `json:"content"`
 	ReasoningContent string `json:"reasoning_content"`
@@ -207,9 +240,104 @@ CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cases (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'active',
+	started_at TEXT NOT NULL DEFAULT '',
+	ended_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_threads (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	case_id INTEGER REFERENCES cases(id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	include_global_context INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
+	}
+	if err := s.ensureColumn("documents", "case_id", "INTEGER REFERENCES cases(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("voice_notes", "case_id", "INTEGER REFERENCES cases(id) ON DELETE SET NULL"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("chat_messages", "thread_id", "INTEGER REFERENCES chat_threads(id) ON DELETE CASCADE"); err != nil {
+		return err
+	}
+
+	postIdx := `
+CREATE INDEX IF NOT EXISTS idx_documents_case ON documents(case_id);
+CREATE INDEX IF NOT EXISTS idx_voice_notes_case ON voice_notes(case_id);
+CREATE INDEX IF NOT EXISTS idx_chat_threads_case ON chat_threads(case_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id);
+`
+	if _, err := s.db.Exec(postIdx); err != nil {
+		return fmt.Errorf("create case indexes: %w", err)
+	}
+	if err := s.migrateLegacyChatMessages(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(table, column, colDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("table_info %s: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, colDef)); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+func (s *Store) migrateLegacyChatMessages() error {
+	var orphanCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM chat_messages WHERE thread_id IS NULL`).Scan(&orphanCount); err != nil {
+		return fmt.Errorf("count legacy chat messages: %w", err)
+	}
+	if orphanCount == 0 {
+		return nil
+	}
+	now := nowISO()
+	res, err := s.db.Exec(`
+		INSERT INTO chat_threads (case_id, title, include_global_context, created_at, updated_at)
+		VALUES (NULL, 'Общий чат', 1, ?, ?)`, now, now)
+	if err != nil {
+		return fmt.Errorf("create legacy chat thread: %w", err)
+	}
+	tid, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE chat_messages SET thread_id = ? WHERE thread_id IS NULL`, tid); err != nil {
+		return fmt.Errorf("assign legacy chat messages: %w", err)
 	}
 	return nil
 }
