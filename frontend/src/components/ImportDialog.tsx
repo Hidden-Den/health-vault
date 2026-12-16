@@ -1,12 +1,14 @@
 import { FolderOpen, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, type Document } from "../lib/api";
+import { api, type Document, type HealthCase } from "../lib/api";
 import { useDialogModal } from "../lib/dialog";
 import { SegmentedControl } from "./SegmentedControl";
 
 interface ImportDialogProps {
   open: boolean;
   defaultModel: string;
+  defaultCaseId?: number | null;
+  cases?: HealthCase[];
   progressMsg: string;
   onClose: () => void;
   onImported: (doc: Document) => void;
@@ -16,6 +18,8 @@ interface ImportDialogProps {
 export function ImportDialog({
   open,
   defaultModel,
+  defaultCaseId = null,
+  cases = [],
   progressMsg,
   onClose,
   onImported,
@@ -26,15 +30,17 @@ export function ImportDialog({
   const [filePath, setFilePath] = useState("");
   const [text, setText] = useState("");
   const [model, setModel] = useState(defaultModel || "medgemma-2-e4b");
+  const [selectedCaseId, setSelectedCaseId] = useState<number>(defaultCaseId ?? 0);
   const [busy, setBusy] = useState(false);
 
   useDialogModal(ref, open, onClose);
 
   useEffect(() => {
-    if (open && defaultModel) {
-      setModel(defaultModel);
+    if (open) {
+      if (defaultModel) setModel(defaultModel);
+      setSelectedCaseId(defaultCaseId ?? 0);
     }
-  }, [open, defaultModel]);
+  }, [open, defaultModel, defaultCaseId]);
 
   const pickFile = async () => {
     try {
@@ -52,8 +58,8 @@ export function ImportDialog({
     try {
       const doc =
         mode === "file"
-          ? await api.importDocumentFile(filePath, model)
-          : await api.importDocumentText(text, model);
+          ? await api.importDocumentFileToCase(filePath, model, selectedCaseId)
+          : await api.importDocumentTextToCase(text, model, selectedCaseId);
       setFilePath("");
       setText("");
       onImported(doc);
@@ -118,6 +124,27 @@ export function ImportDialog({
             className="w-full rounded-xl bg-paper border border-hairline p-3 text-xs text-ink placeholder:text-ink-faint resize-none"
           />
         )}
+
+        {cases.length > 0 ? (
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="import-case-select" className="text-xs text-ink-muted shrink-0">
+              История
+            </label>
+            <select
+              id="import-case-select"
+              value={String(selectedCaseId)}
+              onChange={(e) => setSelectedCaseId(Number(e.target.value))}
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-paper border border-hairline text-xs text-ink"
+            >
+              <option value="0">Без истории</option>
+              {cases.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <SegmentedControl

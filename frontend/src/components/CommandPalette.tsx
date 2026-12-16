@@ -1,4 +1,4 @@
-import { Activity, FileText, Mic } from "lucide-react";
+import { Activity, FileText, FolderOpen, MessageSquare, Mic } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type SearchResult } from "../lib/api";
 import { useDialogModal } from "../lib/dialog";
@@ -9,6 +9,9 @@ interface CommandPaletteProps {
   lockEnabled: boolean;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
+  onSelectCase: (caseId: number) => void;
+  onSelectThread: (threadId: number, caseId: number | null) => void;
+  onNewCase: () => void;
   onSelectDocument: (id: number) => void;
   onSelectTrend: (canon: string) => void;
   onOpenImport: () => void;
@@ -18,6 +21,8 @@ interface CommandPaletteProps {
 }
 
 const EMPTY_SEARCH: SearchResult = {
+  cases: [],
+  chat_threads: [],
   documents: [],
   biomarkers: [],
   voice_notes: [],
@@ -28,6 +33,9 @@ export function CommandPalette({
   lockEnabled,
   onClose,
   onNavigate,
+  onSelectCase,
+  onSelectThread,
+  onNewCase,
   onSelectDocument,
   onSelectTrend,
   onOpenImport,
@@ -65,20 +73,28 @@ export function CommandPalette({
 
   const commands = [
     { label: "Добавить документ", kbd: "⌘N", primary: true, run: () => onOpenImport() },
+    { label: "Новая история", kbd: "", run: () => onNewCase() },
     { label: "Обзор", kbd: "", run: () => onNavigate("overview") },
     { label: "Документы", kbd: "", run: () => onNavigate("documents") },
     { label: "Динамика", kbd: "", run: () => onNavigate("trends") },
     { label: "Голос", kbd: "", run: () => onNavigate("voice") },
-    { label: "Чат", kbd: "", run: () => onNavigate("chat") },
+    { label: "Чаты", kbd: "", run: () => onNavigate("chat") },
     { label: "Сменить тему", kbd: "", run: () => onToggleTheme() },
     ...(lockEnabled ? [{ label: "Запереть архив", kbd: "⌘L", run: () => onLockVault() }] : []),
     { label: "Настройки", kbd: "⌘,", run: () => onOpenSettings() },
   ].filter((a) => a.label.toLowerCase().includes(query.toLowerCase().trim()));
 
+  const caseHits = results.cases ?? [];
+  const threadHits = results.chat_threads ?? [];
   const docHits = results.documents ?? [];
   const bmHits = results.biomarkers ?? [];
   const vnHits = results.voice_notes ?? [];
-  const hasArchiveHits = docHits.length > 0 || bmHits.length > 0 || vnHits.length > 0;
+  const hasArchiveHits =
+    caseHits.length > 0 ||
+    threadHits.length > 0 ||
+    docHits.length > 0 ||
+    bmHits.length > 0 ||
+    vnHits.length > 0;
 
   return (
     <dialog
@@ -102,6 +118,60 @@ export function CommandPalette({
       </div>
 
       <div className="max-h-80 overflow-y-auto p-1.5 space-y-2">
+        {caseHits.length > 0 ? (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-ink-faint">
+              Истории
+            </div>
+            {caseHits.slice(0, 5).map((c) => (
+              <button
+                key={`case-${c.id}`}
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSelectCase(c.id);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-ink hover:bg-paper pressable"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <FolderOpen className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                  <span className="truncate">{c.title}</span>
+                </span>
+                <span className="text-[11px] text-ink-muted tabular-nums shrink-0">{c.started_at}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {threadHits.length > 0 ? (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-ink-faint">
+              Чаты
+            </div>
+            {threadHits.slice(0, 5).map((t) => (
+              <button
+                key={`th-${t.id}`}
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSelectThread(t.id, t.case_id ?? null);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-ink hover:bg-paper pressable"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <MessageSquare className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+                  <span className="truncate">{t.title}</span>
+                </span>
+                {t.case_title ? (
+                  <span className="text-[11px] text-ink-muted truncate max-w-28 shrink-0">
+                    {t.case_title}
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {docHits.length > 0 ? (
           <div className="space-y-0.5">
             <div className="px-2.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-ink-faint">

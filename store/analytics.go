@@ -136,22 +136,43 @@ func (s *Store) AddVoiceNote(n VoiceNote) (VoiceNote, error) {
 		n.RecordedAt = nowISO()
 	}
 	res, err := s.db.Exec(`
-		INSERT INTO voice_notes (recorded_at, audio_path, transcript, symptoms_json, severity, summary_ru, model_used)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		n.RecordedAt, n.AudioPath, n.Transcript, encodeStringSlice(n.Symptoms), n.Severity, n.SummaryRU, n.ModelUsed,
+		INSERT INTO voice_notes (case_id, recorded_at, audio_path, transcript, symptoms_json, severity, summary_ru, model_used)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.CaseID, n.RecordedAt, n.AudioPath, n.Transcript, encodeStringSlice(n.Symptoms), n.Severity, n.SummaryRU, n.ModelUsed,
 	)
 	if err != nil {
 		return VoiceNote{}, err
 	}
 	n.ID, _ = res.LastInsertId()
+	if n.CaseID != nil {
+		_, _ = s.db.Exec(`UPDATE cases SET updated_at = ? WHERE id = ?`, nowISO(), *n.CaseID)
+	}
 	return n, nil
 }
 
 // ListVoiceNotes returns voice notes newest first.
 func (s *Store) ListVoiceNotes() ([]VoiceNote, error) {
-	rows, err := s.db.Query(`
-		SELECT id, recorded_at, audio_path, transcript, symptoms_json, severity, summary_ru, model_used
-		FROM voice_notes ORDER BY recorded_at DESC, id DESC`)
+	return s.listVoiceNotesFiltered(nil)
+}
+
+// ListVoiceNotesByCase returns voice notes belonging to a specific HealthCase.
+func (s *Store) ListVoiceNotesByCase(caseID int64) ([]VoiceNote, error) {
+	return s.listVoiceNotesFiltered(&caseID)
+}
+
+func (s *Store) listVoiceNotesFiltered(caseID *int64) ([]VoiceNote, error) {
+	query := `
+		SELECT v.id, v.case_id, COALESCE(c.title, ''), v.recorded_at, v.audio_path, v.transcript, v.symptoms_json, v.severity, v.summary_ru, v.model_used
+		FROM voice_notes v
+		LEFT JOIN cases c ON c.id = v.case_id`
+	var args []any
+	if caseID != nil {
+		query += ` WHERE v.case_id = ?`
+		args = append(args, *caseID)
+	}
+	query += ` ORDER BY v.recorded_at DESC, v.id DESC`
+
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +181,14 @@ func (s *Store) ListVoiceNotes() ([]VoiceNote, error) {
 	out := []VoiceNote{}
 	for rows.Next() {
 		var n VoiceNote
+		var cid sql.NullInt64
 		var symJSON string
-		if err := rows.Scan(&n.ID, &n.RecordedAt, &n.AudioPath, &n.Transcript, &symJSON, &n.Severity, &n.SummaryRU, &n.ModelUsed); err != nil {
+		if err := rows.Scan(&n.ID, &cid, &n.CaseTitle, &n.RecordedAt, &n.AudioPath, &n.Transcript, &symJSON, &n.Severity, &n.SummaryRU, &n.ModelUsed); err != nil {
 			return nil, err
+		}
+		if cid.Valid {
+			v := cid.Int64
+			n.CaseID = &v
 		}
 		n.Symptoms = decodeStringSlice(symJSON)
 		out = append(out, n)
@@ -176,45 +202,47 @@ func (s *Store) DeleteVoiceNote(id int64) error {
 	return err
 }
 
-// AddChatMessage persists a chat message.
+func (s *Store) ensureDefaultGlobalThread() (int64, error) {
+	var tid int64
+	err := s.db.QueryRow(`SELECT id FROM chat_threads WHERE case_id IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1`).Scan(&tid)
+	if err == nil {
+		return tid, nil
+	}
+	th, err := s.CreateChatThread(nil, "Общий чат", true)
+	if err != nil {
+		return 0, err
+	}
+	return th.ID, nil
+}
+
+// AddChatMessage persists a chat message into the default global thread.
 func (s *Store) AddChatMessage(m ChatMessage) (ChatMessage, error) {
-	if m.CreatedAt == "" {
-		m.CreatedAt = nowISO()
-	}
-	res, err := s.db.Exec(`
-		INSERT INTO chat_messages (role, content, reasoning_content, model_used, created_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		m.Role, m.Content, m.ReasoningContent, m.ModelUsed, m.CreatedAt,
-	)
-	if err != nil {
-		return ChatMessage{}, err
-	}
-	m.ID, _ = res.LastInsertId()
-	return m, nil
-}
-
-// ListChatMessages returns chat history in chronological order.
-func (s *Store) ListChatMessages() ([]ChatMessage, error) {
-	rows, err := s.db.Query(`SELECT id, role, content, reasoning_content, model_used, created_at FROM chat_messages ORDER BY id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ChatMessage{}
-	for rows.Next() {
-		var m ChatMessage
-		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.ReasoningContent, &m.ModelUsed, &m.CreatedAt); err != nil {
-			return nil, err
+	if m.ThreadID <= 0 {
+		tid, err := s.ensureDefaultGlobalThread()
+		if err != nil {
+			return ChatMessage{}, err
 		}
-		out = append(out, m)
+		m.ThreadID = tid
 	}
-	return out, rows.Err()
+	return s.AddThreadMessage(m)
 }
 
-// ClearChat removes all chat messages.
+// ListChatMessages returns chat history for the default global thread in chronological order.
+func (s *Store) ListChatMessages() ([]ChatMessage, error) {
+	threads, err := s.ListChatThreads(nil, false)
+	if err != nil || len(threads) == 0 {
+		return []ChatMessage{}, err
+	}
+	return s.ListThreadMessages(threads[0].ID)
+}
+
+// ClearChat removes all messages in the default global thread.
 func (s *Store) ClearChat() error {
-	_, err := s.db.Exec(`DELETE FROM chat_messages`)
-	return err
+	threads, err := s.ListChatThreads(nil, false)
+	if err != nil || len(threads) == 0 {
+		return err
+	}
+	return s.ClearThreadMessages(threads[0].ID)
 }
 
 // GetSettings returns user settings with sensible defaults.

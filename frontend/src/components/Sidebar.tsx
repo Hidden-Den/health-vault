@@ -1,24 +1,30 @@
 import {
   Activity,
   FileText,
+  FolderOpen,
   LayoutGrid,
   Lock,
   MessageSquare,
   Mic,
+  Plus,
   Search,
   Settings,
 } from "lucide-react";
-import type { ServerStatus } from "../lib/api";
+import type { HealthCase, ServerStatus } from "../lib/api";
 import type { NavTab } from "./Header";
 import { ZoomMenu } from "./ZoomMenu";
 
 interface SidebarProps {
   sidebarRef: React.RefObject<HTMLElement>;
   tab: NavTab;
+  cases: HealthCase[];
+  activeCaseId: number | null;
   status: ServerStatus | null;
   lockEnabled: boolean;
   zoomPct: number;
   onSelect: (t: NavTab) => void;
+  onSelectCase: (id: number) => void;
+  onNewCase: () => void;
   onOpenCommand: () => void;
   onOpenSettings: () => void;
   onLockVault: () => void;
@@ -33,16 +39,20 @@ const ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?
   { id: "documents", label: "Документы", icon: FileText },
   { id: "trends", label: "Динамика", icon: Activity },
   { id: "voice", label: "Голос", icon: Mic },
-  { id: "chat", label: "Чат", icon: MessageSquare },
+  { id: "chat", label: "Чаты", icon: MessageSquare },
 ];
 
 export function Sidebar({
   sidebarRef,
   tab,
+  cases,
+  activeCaseId,
   status,
   lockEnabled,
   zoomPct,
   onSelect,
+  onSelectCase,
+  onNewCase,
   onOpenCommand,
   onOpenSettings,
   onLockVault,
@@ -86,26 +96,90 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav aria-label="Разделы" className="flex-1 px-2.5 space-y-0.5 overflow-y-auto">
-        {ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
+      <nav aria-label="Разделы" className="flex-1 px-2.5 space-y-4 overflow-y-auto pb-2">
+        <div className="space-y-0.5">
+          {ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelect(item.id)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium pressable ${
+                  active
+                    ? "bg-selection text-ink"
+                    : "text-ink-muted hover:text-ink hover:bg-paper"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-2.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-ink-faint">
+              Истории
+            </span>
             <button
-              key={item.id}
               type="button"
-              onClick={() => onSelect(item.id)}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium pressable ${
-                active
-                  ? "bg-selection text-ink"
-                  : "text-ink-muted hover:text-ink hover:bg-paper"
-              }`}
+              aria-label="Новая история"
+              onClick={onNewCase}
+              className="p-0.5 rounded text-ink-muted hover:text-ink hover:bg-paper pressable"
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{item.label}</span>
+              <Plus className="w-3.5 h-3.5" />
             </button>
-          );
-        })}
+          </div>
+
+          {cases.length === 0 ? (
+            <button
+              type="button"
+              onClick={onNewCase}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-ink-muted hover:text-ink hover:bg-paper pressable"
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Создать историю</span>
+            </button>
+          ) : (
+            <div className="space-y-0.5">
+              {cases.map((c) => {
+                const active = tab === "case" && activeCaseId === c.id;
+                const dotColor =
+                  c.status === "active"
+                    ? "var(--status-success)"
+                    : c.status === "resolved"
+                    ? "var(--ink-muted)"
+                    : "var(--ink-faint)";
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onSelectCase(c.id)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs pressable ${
+                      active
+                        ? "bg-selection text-ink font-medium"
+                        : "text-ink-muted hover:text-ink hover:bg-paper"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: dotColor }}
+                      />
+                      <span className="truncate">{c.title}</span>
+                    </span>
+                    <span className="text-[10px] text-ink-faint tabular-nums shrink-0">
+                      {c.doc_count + c.voice_count + c.chat_count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </nav>
 
       <div className="p-2.5 border-t border-subtle space-y-1">

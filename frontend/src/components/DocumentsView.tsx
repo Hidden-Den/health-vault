@@ -13,11 +13,13 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type Biomarker, type Document, type DocumentPreview } from "../lib/api";
+import { api, type Biomarker, type Document, type DocumentPreview, type HealthCase } from "../lib/api";
 import { MarkdownContent } from "./MarkdownContent";
 import { FlagBadge, docTypeLabel, formatRefRange } from "./StatusBadge";
 
 interface DocumentsViewProps {
+  caseId?: number | null;
+  cases?: HealthCase[];
   selectedId: number | null;
   refreshTick: number;
   onSelectId: (id: number | null) => void;
@@ -36,6 +38,8 @@ const FILTERS = [
 ];
 
 export function DocumentsView({
+  caseId = null,
+  cases = [],
   selectedId,
   refreshTick,
   onSelectId,
@@ -45,6 +49,7 @@ export function DocumentsView({
   onOpenTrend,
 }: DocumentsViewProps) {
   const [filter, setFilter] = useState("all");
+  const [caseFilter, setCaseFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [docs, setDocs] = useState<Document[]>([]);
   const [activeDoc, setActiveDoc] = useState<Document | null>(null);
@@ -59,8 +64,8 @@ export function DocumentsView({
   const [previewPage, setPreviewPage] = useState(0);
 
   useEffect(() => {
-    api
-      .listDocuments(filter)
+    const req = caseId ? api.listDocumentsByCase(caseId, filter) : api.listDocuments(filter);
+    req
       .then((list) => {
         setDocs(list);
         if (list.length > 0 && (!selectedId || !list.some((d) => d.id === selectedId))) {
@@ -71,7 +76,7 @@ export function DocumentsView({
         }
       })
       .catch(onError);
-  }, [filter, refreshTick]);
+  }, [caseId, filter, refreshTick]);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -189,6 +194,18 @@ export function DocumentsView({
     setTimeout(() => setCopiedQuestions(false), 1500);
   };
 
+  const handleChangeDocCase = async (nextCaseId: number) => {
+    if (!activeDoc) return;
+    try {
+      await api.setDocumentCase(activeDoc.id, nextCaseId);
+      const updated = await api.getDocument(activeDoc.id);
+      setActiveDoc(updated);
+      onChanged();
+    } catch (e) {
+      onError(e);
+    }
+  };
+
   if (docs.length === 0 && filter === "all") {
     return (
       <div className="min-h-full w-full flex flex-col items-center justify-center p-6">
@@ -211,15 +228,19 @@ export function DocumentsView({
 
   const previewPages = preview?.pages ?? [];
   const qLower = search.trim().toLowerCase();
-  const visibleDocs = qLower
-    ? docs.filter(
-        (d) =>
-          d.title.toLowerCase().includes(qLower) ||
-          d.summary_ru.toLowerCase().includes(qLower) ||
-          d.raw_text.toLowerCase().includes(qLower) ||
-          d.doc_date.toLowerCase().includes(qLower)
-      )
-    : docs;
+  const visibleDocs = docs.filter((d) => {
+    if (!caseId && caseFilter !== "all") {
+      if (caseFilter === "none" && d.case_id) return false;
+      if (caseFilter !== "none" && String(d.case_id ?? "") !== caseFilter) return false;
+    }
+    if (!qLower) return true;
+    return (
+      d.title.toLowerCase().includes(qLower) ||
+      d.summary_ru.toLowerCase().includes(qLower) ||
+      d.raw_text.toLowerCase().includes(qLower) ||
+      d.doc_date.toLowerCase().includes(qLower)
+    );
+  });
 
   return (
     <div className="master-detail">
@@ -261,6 +282,23 @@ export function DocumentsView({
               </button>
             ))}
           </div>
+
+          {!caseId && cases.length > 0 ? (
+            <select
+              aria-label="Фильтр по истории"
+              value={caseFilter}
+              onChange={(e) => setCaseFilter(e.target.value)}
+              className="w-full px-2 py-1 rounded-lg bg-paper border border-hairline text-[11px] text-ink-soft"
+            >
+              <option value="all">Все истории</option>
+              <option value="none">Без истории</option>
+              {cases.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-subtle">
@@ -278,7 +316,10 @@ export function DocumentsView({
               >
                 <div className="text-xs font-medium text-ink truncate">{d.title}</div>
                 <div className="text-[11px] text-ink-muted mt-0.5 flex items-center justify-between gap-2">
-                  <span className="truncate">{docTypeLabel(d.doc_type)}</span>
+                  <span className="truncate">
+                    {docTypeLabel(d.doc_type)}
+                    {!caseId && d.case_title ? ` · ${d.case_title}` : ""}
+                  </span>
                   <span className="shrink-0 tabular-nums">{d.doc_date}</span>
                 </div>
               </button>
@@ -313,6 +354,22 @@ export function DocumentsView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {cases.length > 0 ? (
+                      <select
+                        aria-label="История документа"
+                        value={activeDoc.case_id ? String(activeDoc.case_id) : "0"}
+                        onChange={(e) => void handleChangeDocCase(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-paper border border-hairline text-xs text-ink-soft max-w-44"
+                      >
+                        <option value="0">Без истории</option>
+                        {cases.map((c) => (
+                          <option key={c.id} value={String(c.id)}>
+                            {c.title}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+
                     {activeDoc.source_path || activeDoc.raw_text ? (
                       <button
                         type="button"

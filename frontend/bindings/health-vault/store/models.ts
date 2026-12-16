@@ -39,10 +39,11 @@ export interface BiomarkerSummary {
 }
 
 /**
- * ChatMessage represents a persisted message in the grounded archive chat.
+ * ChatMessage represents a persisted message in a chat thread.
  */
 export interface ChatMessage {
     "id": number;
+    "thread_id": number;
 
     /**
      * user | assistant
@@ -55,10 +56,27 @@ export interface ChatMessage {
 }
 
 /**
+ * ChatThread represents a named conversation thread optionally scoped to a HealthCase.
+ */
+export interface ChatThread {
+    "id": number;
+    "case_id": number | null;
+    "case_title"?: string;
+    "title": string;
+    "include_global_context": boolean;
+    "created_at": string;
+    "updated_at": string;
+    "message_count": number;
+    "last_message_preview"?: string;
+}
+
+/**
  * Document represents an imported medical report, lab result, prescription, or scan.
  */
 export interface Document {
     "id": number;
+    "case_id": number | null;
+    "case_title"?: string;
     "title": string;
 
     /**
@@ -81,6 +99,27 @@ export interface Document {
 }
 
 /**
+ * HealthCase represents a medical episode, illness, or check-up folder.
+ */
+export interface HealthCase {
+    "id": number;
+    "title": string;
+    "description": string;
+
+    /**
+     * active | resolved | archived
+     */
+    "status": string;
+    "started_at": string;
+    "ended_at": string;
+    "created_at": string;
+    "updated_at": string;
+    "doc_count": number;
+    "voice_count": number;
+    "chat_count": number;
+}
+
+/**
  * OverviewStats aggregates top-level counts and abnormal items for Overview.
  */
 export interface OverviewStats {
@@ -93,9 +132,11 @@ export interface OverviewStats {
 }
 
 /**
- * SearchResult holds matches across documents, biomarkers, and voice notes.
+ * SearchResult holds matches across cases, chat threads, documents, biomarkers, and voice notes.
  */
 export interface SearchResult {
+    "cases": HealthCase[] | null;
+    "chat_threads": ChatThread[] | null;
     "documents": Document[] | null;
     "biomarkers": Biomarker[] | null;
     "voice_notes": VoiceNote[] | null;
@@ -127,6 +168,8 @@ export interface Settings {
  */
 export interface VoiceNote {
     "id": number;
+    "case_id": number | null;
+    "case_title"?: string;
     "recorded_at": string;
     "audio_path": string;
     "transcript": string;

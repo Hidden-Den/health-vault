@@ -1,6 +1,7 @@
-import { Fingerprint, Lock } from "lucide-react";
+import { Fingerprint } from "lucide-react";
 import { useState } from "react";
 import { api, type LockStatus } from "../lib/api";
+import { BrandMark } from "./BrandMark";
 
 interface VaultLockScreenProps {
   status: LockStatus;
@@ -53,9 +54,7 @@ export function VaultLockScreen({ status, onUnlocked }: VaultLockScreenProps) {
           onSubmit={handlePasscodeSubmit}
           className="w-full max-w-xs rounded-xl border border-hairline bg-panel p-6 text-center space-y-4 animate-surface-enter"
         >
-          <div className="mx-auto w-10 h-10 rounded-xl bg-paper border border-hairline flex items-center justify-center">
-            <Lock className="w-4 h-4 text-ink" />
-          </div>
+          <BrandMark className="mx-auto w-12 h-12" />
 
           <div className="space-y-1">
             <h1 className="text-sm font-semibold text-ink">Архив заперт</h1>

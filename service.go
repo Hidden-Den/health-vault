@@ -449,6 +449,11 @@ func (s *VaultService) PickAudioFile() (string, error) {
 
 // ImportDocumentFile ingests a local PDF/image/text file, parses it with MedGemma 2, and saves to SQLite.
 func (s *VaultService) ImportDocumentFile(filePath, model string) (store.Document, error) {
+	return s.ImportDocumentFileToCase(filePath, model, 0)
+}
+
+// ImportDocumentFileToCase ingests a local file and optionally attaches it to caseID.
+func (s *VaultService) ImportDocumentFileToCase(filePath, model string, caseID int64) (store.Document, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return store.Document{}, err
 	}
@@ -460,21 +465,34 @@ func (s *VaultService) ImportDocumentFile(filePath, model string) (store.Documen
 	if err != nil {
 		return store.Document{}, s.wrapErr("ingest", "Не удалось обработать файл", err)
 	}
-	return s.parseAndSave(model, prep.StoredPath, prep.ExtractedTxt, prep.ImagesB64)
+	return s.parseAndSave(model, prep.StoredPath, prep.ExtractedTxt, prep.ImagesB64, optCasePtr(caseID))
 }
 
 // ImportDocumentText parses pasted text with MedGemma 2 and saves to SQLite.
 func (s *VaultService) ImportDocumentText(text, model string) (store.Document, error) {
+	return s.ImportDocumentTextToCase(text, model, 0)
+}
+
+// ImportDocumentTextToCase parses pasted text and optionally attaches it to caseID.
+func (s *VaultService) ImportDocumentTextToCase(text, model string, caseID int64) (store.Document, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return store.Document{}, err
 	}
 	if strings.TrimSpace(text) == "" {
 		return store.Document{}, fmt.Errorf("текст пустой")
 	}
-	return s.parseAndSave(model, "", text, nil)
+	return s.parseAndSave(model, "", text, nil, optCasePtr(caseID))
 }
 
-func (s *VaultService) parseAndSave(model, sourcePath, rawText string, imagesB64 []string) (store.Document, error) {
+func optCasePtr(caseID int64) *int64 {
+	if caseID <= 0 {
+		return nil
+	}
+	v := caseID
+	return &v
+}
+
+func (s *VaultService) parseAndSave(model, sourcePath, rawText string, imagesB64 []string, caseID *int64) (store.Document, error) {
 	if model == "" {
 		model = s.store.GetSettings().DefaultParse
 	}
@@ -512,6 +530,7 @@ func (s *VaultService) parseAndSave(model, sourcePath, rawText string, imagesB64
 
 	s.emitProgress("save", "Сохранение в архив")
 	doc, err := s.store.CreateDocument(store.Document{
+		CaseID:     caseID,
 		Title:      title,
 		DocType:    parsed.DocType,
 		DocDate:    docDate,
@@ -531,19 +550,24 @@ func (s *VaultService) parseAndSave(model, sourcePath, rawText string, imagesB64
 
 // ImportDroppedFile routes an OS-dropped file to document or audio ingestion.
 func (s *VaultService) ImportDroppedFile(filePath, model string) (DroppedImportResult, error) {
+	return s.ImportDroppedFileToCase(filePath, model, 0)
+}
+
+// ImportDroppedFileToCase routes an OS-dropped file and optionally attaches it to caseID.
+func (s *VaultService) ImportDroppedFileToCase(filePath, model string, caseID int64) (DroppedImportResult, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return DroppedImportResult{}, err
 	}
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filePath)))
 	if ingest.IsAudioExt(ext) {
-		vn, err := s.ImportVoiceFile(filePath)
+		vn, err := s.ImportVoiceFileToCase(filePath, caseID)
 		if err != nil {
 			return DroppedImportResult{}, err
 		}
 		return DroppedImportResult{Kind: "voice", VoiceNote: &vn}, nil
 	}
 	if ingest.IsDocumentExt(ext) {
-		doc, err := s.ImportDocumentFile(filePath, model)
+		doc, err := s.ImportDocumentFileToCase(filePath, model, caseID)
 		if err != nil {
 			return DroppedImportResult{}, err
 		}
@@ -700,6 +724,11 @@ func (s *VaultService) GetBiomarkerTrend(canonicalName string) ([]store.Biomarke
 
 // RecordVoiceNote accepts base64 WAV audio from the microphone, transcribes via E4B, and saves.
 func (s *VaultService) RecordVoiceNote(wavBase64 string) (store.VoiceNote, error) {
+	return s.RecordVoiceNoteToCase(wavBase64, 0)
+}
+
+// RecordVoiceNoteToCase records a voice note and optionally attaches it to caseID.
+func (s *VaultService) RecordVoiceNoteToCase(wavBase64 string, caseID int64) (store.VoiceNote, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return store.VoiceNote{}, err
 	}
@@ -708,11 +737,16 @@ func (s *VaultService) RecordVoiceNote(wavBase64 string) (store.VoiceNote, error
 	if err != nil {
 		return store.VoiceNote{}, s.wrapErr("ingest", "Ошибка обработки записи", err)
 	}
-	return s.transcribeAndSaveVoice(wavPath)
+	return s.transcribeAndSaveVoice(wavPath, optCasePtr(caseID))
 }
 
 // ImportVoiceFile ingests an existing audio file, transcribes via E4B, and saves.
 func (s *VaultService) ImportVoiceFile(filePath string) (store.VoiceNote, error) {
+	return s.ImportVoiceFileToCase(filePath, 0)
+}
+
+// ImportVoiceFileToCase ingests an audio file and optionally attaches it to caseID.
+func (s *VaultService) ImportVoiceFileToCase(filePath string, caseID int64) (store.VoiceNote, error) {
 	if err := s.requireUnlocked(); err != nil {
 		return store.VoiceNote{}, err
 	}
@@ -724,10 +758,10 @@ func (s *VaultService) ImportVoiceFile(filePath string) (store.VoiceNote, error)
 	if err != nil {
 		return store.VoiceNote{}, s.wrapErr("ingest", "Ошибка конвертации аудио", err)
 	}
-	return s.transcribeAndSaveVoice(wavPath)
+	return s.transcribeAndSaveVoice(wavPath, optCasePtr(caseID))
 }
 
-func (s *VaultService) transcribeAndSaveVoice(wavPath string) (store.VoiceNote, error) {
+func (s *VaultService) transcribeAndSaveVoice(wavPath string, caseID *int64) (store.VoiceNote, error) {
 	s.emitProgress("llm", "Расшифровка аудио моделью E4B")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -736,6 +770,7 @@ func (s *VaultService) transcribeAndSaveVoice(wavPath string) (store.VoiceNote, 
 		return store.VoiceNote{}, s.wrapErr("llm", "Ошибка расшифровки аудио", err)
 	}
 	vn, err := s.store.AddVoiceNote(store.VoiceNote{
+		CaseID:     caseID,
 		AudioPath:  wavPath,
 		Transcript: parsed.Transcript,
 		Symptoms:   parsed.Symptoms,
@@ -760,6 +795,14 @@ func (s *VaultService) ListVoiceNotes() ([]store.VoiceNote, error) {
 		return nil, s.wrapErr("store", "Ошибка загрузки заметок", err)
 	}
 	return res, nil
+}
+
+// ListVoiceNotesByCase returns voice notes belonging to caseID.
+func (s *VaultService) ListVoiceNotesByCase(caseID int64) ([]store.VoiceNote, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.store.ListVoiceNotesByCase(caseID)
 }
 
 // DeleteVoiceNote removes a voice note.
@@ -814,6 +857,163 @@ func (s *VaultService) SendChatMessage(userText, model string, thinking bool) (s
 		return store.ChatMessage{}, s.wrapErr("llm", "Ошибка ответа модели", err)
 	}
 	saved, err := s.store.AddChatMessage(store.ChatMessage{
+		Role:             "assistant",
+		Content:          reply.Content,
+		ReasoningContent: reply.ReasoningContent,
+		ModelUsed:        model,
+	})
+	if err != nil {
+		return store.ChatMessage{}, s.wrapErr("store", "Ошибка сохранения ответа", err)
+	}
+	s.emitProgress("done", "Готово")
+	return saved, nil
+}
+
+// ListCases returns all HealthCase folders.
+func (s *VaultService) ListCases() ([]store.HealthCase, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.store.ListCases()
+}
+
+// CreateCase creates a new HealthCase folder.
+func (s *VaultService) CreateCase(title, description, startedAt string) (store.HealthCase, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return store.HealthCase{}, err
+	}
+	return s.store.CreateCase(store.HealthCase{
+		Title:       title,
+		Description: description,
+		Status:      "active",
+		StartedAt:   startedAt,
+	})
+}
+
+// UpdateCase updates an existing HealthCase folder.
+func (s *VaultService) UpdateCase(id int64, title, description, status, startedAt, endedAt string) (store.HealthCase, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return store.HealthCase{}, err
+	}
+	return s.store.UpdateCase(store.HealthCase{
+		ID:          id,
+		Title:       title,
+		Description: description,
+		Status:      status,
+		StartedAt:   startedAt,
+		EndedAt:     endedAt,
+	})
+}
+
+// DeleteCase removes a HealthCase folder while preserving documents and voice notes in the archive.
+func (s *VaultService) DeleteCase(id int64) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.store.DeleteCase(id)
+}
+
+// SetDocumentCase assigns or unassigns a document to a HealthCase (caseID <= 0 clears it).
+func (s *VaultService) SetDocumentCase(docID, caseID int64) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.store.SetDocumentCase(docID, optCasePtr(caseID))
+}
+
+// SetVoiceNoteCase assigns or unassigns a voice note to a HealthCase (caseID <= 0 clears it).
+func (s *VaultService) SetVoiceNoteCase(noteID, caseID int64) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.store.SetVoiceNoteCase(noteID, optCasePtr(caseID))
+}
+
+// ListDocumentsByCase returns documents belonging to caseID.
+func (s *VaultService) ListDocumentsByCase(caseID int64, docType string) ([]store.Document, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.store.ListDocumentsByCase(caseID, docType)
+}
+
+// ListChatThreads returns chat threads for caseID (<= 0 means global or all when includeAll=true).
+func (s *VaultService) ListChatThreads(caseID int64, includeAll bool) ([]store.ChatThread, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.store.ListChatThreads(optCasePtr(caseID), includeAll)
+}
+
+// CreateChatThread creates a new conversation thread.
+func (s *VaultService) CreateChatThread(caseID int64, title string, includeGlobal bool) (store.ChatThread, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return store.ChatThread{}, err
+	}
+	return s.store.CreateChatThread(optCasePtr(caseID), title, includeGlobal)
+}
+
+// UpdateChatThread renames a thread or updates its global archive context setting.
+func (s *VaultService) UpdateChatThread(id int64, title string, includeGlobal bool) (store.ChatThread, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return store.ChatThread{}, err
+	}
+	return s.store.UpdateChatThread(id, title, includeGlobal)
+}
+
+// DeleteChatThread deletes a chat thread and its messages.
+func (s *VaultService) DeleteChatThread(id int64) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.store.DeleteChatThread(id)
+}
+
+// ListThreadMessages returns messages in a thread.
+func (s *VaultService) ListThreadMessages(threadID int64) ([]store.ChatMessage, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return nil, err
+	}
+	return s.store.ListThreadMessages(threadID)
+}
+
+// ClearThreadMessages clears messages in a thread.
+func (s *VaultService) ClearThreadMessages(threadID int64) error {
+	if err := s.requireUnlocked(); err != nil {
+		return err
+	}
+	return s.store.ClearThreadMessages(threadID)
+}
+
+// SendThreadMessage sends a grounded question inside threadID using scoped or global context.
+func (s *VaultService) SendThreadMessage(threadID int64, userText, model string, thinking bool) (store.ChatMessage, error) {
+	if err := s.requireUnlocked(); err != nil {
+		return store.ChatMessage{}, err
+	}
+	if strings.TrimSpace(userText) == "" {
+		return store.ChatMessage{}, fmt.Errorf("пустое сообщение")
+	}
+	if model == "" {
+		model = s.store.GetSettings().DefaultAnalyze
+	}
+	if _, err := s.store.AddThreadMessage(store.ChatMessage{ThreadID: threadID, Role: "user", Content: userText}); err != nil {
+		return store.ChatMessage{}, s.wrapErr("store", "Ошибка сохранения сообщения", err)
+	}
+	history, _ := s.store.ListThreadMessages(threadID)
+	vaultCtx, err := s.store.BuildThreadContext(threadID)
+	if err != nil {
+		return store.ChatMessage{}, s.wrapErr("store", "Ошибка сборки контекста", err)
+	}
+
+	s.emitProgress("llm", "Ответ готовит "+model)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	reply, err := s.client.ChatWithVault(ctx, model, thinking, history, vaultCtx, userText)
+	if err != nil {
+		return store.ChatMessage{}, s.wrapErr("llm", "Ошибка ответа модели", err)
+	}
+	saved, err := s.store.AddThreadMessage(store.ChatMessage{
+		ThreadID:         threadID,
 		Role:             "assistant",
 		Content:          reply.Content,
 		ReasoningContent: reply.ReasoningContent,

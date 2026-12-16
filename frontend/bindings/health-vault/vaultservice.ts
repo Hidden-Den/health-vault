@@ -39,6 +39,27 @@ export function ClearChat(): $CancellablePromise<void> {
 }
 
 /**
+ * ClearThreadMessages clears messages in a thread.
+ */
+export function ClearThreadMessages(threadID: number): $CancellablePromise<void> {
+    return $Call.ByID(1884323902, threadID);
+}
+
+/**
+ * CreateCase creates a new HealthCase folder.
+ */
+export function CreateCase(title: string, description: string, startedAt: string): $CancellablePromise<store$0.HealthCase> {
+    return $Call.ByID(1419528085, title, description, startedAt);
+}
+
+/**
+ * CreateChatThread creates a new conversation thread.
+ */
+export function CreateChatThread(caseID: number, title: string, includeGlobal: boolean): $CancellablePromise<store$0.ChatThread> {
+    return $Call.ByID(3986965951, caseID, title, includeGlobal);
+}
+
+/**
  * DeepExplainDocument runs a deeper clinical explanation using the selected model.
  */
 export function DeepExplainDocument(docID: number, model: string): $CancellablePromise<store$0.Document> {
@@ -50,6 +71,20 @@ export function DeepExplainDocument(docID: number, model: string): $CancellableP
  */
 export function DeleteBiomarker(id: number): $CancellablePromise<void> {
     return $Call.ByID(3266119162, id);
+}
+
+/**
+ * DeleteCase removes a HealthCase folder while preserving documents and voice notes in the archive.
+ */
+export function DeleteCase(id: number): $CancellablePromise<void> {
+    return $Call.ByID(349485274, id);
+}
+
+/**
+ * DeleteChatThread deletes a chat thread and its messages.
+ */
+export function DeleteChatThread(id: number): $CancellablePromise<void> {
+    return $Call.ByID(1579734056, id);
 }
 
 /**
@@ -158,10 +193,24 @@ export function ImportDocumentFile(filePath: string, model: string): $Cancellabl
 }
 
 /**
+ * ImportDocumentFileToCase ingests a local file and optionally attaches it to caseID.
+ */
+export function ImportDocumentFileToCase(filePath: string, model: string, caseID: number): $CancellablePromise<store$0.Document> {
+    return $Call.ByID(3202418894, filePath, model, caseID);
+}
+
+/**
  * ImportDocumentText parses pasted text with MedGemma 2 and saves to SQLite.
  */
 export function ImportDocumentText(text: string, model: string): $CancellablePromise<store$0.Document> {
     return $Call.ByID(1095924994, text, model);
+}
+
+/**
+ * ImportDocumentTextToCase parses pasted text and optionally attaches it to caseID.
+ */
+export function ImportDocumentTextToCase(text: string, model: string, caseID: number): $CancellablePromise<store$0.Document> {
+    return $Call.ByID(3803678843, text, model, caseID);
 }
 
 /**
@@ -172,10 +221,24 @@ export function ImportDroppedFile(filePath: string, model: string): $Cancellable
 }
 
 /**
+ * ImportDroppedFileToCase routes an OS-dropped file and optionally attaches it to caseID.
+ */
+export function ImportDroppedFileToCase(filePath: string, model: string, caseID: number): $CancellablePromise<$models.DroppedImportResult> {
+    return $Call.ByID(1066224085, filePath, model, caseID);
+}
+
+/**
  * ImportVoiceFile ingests an existing audio file, transcribes via E4B, and saves.
  */
 export function ImportVoiceFile(filePath: string): $CancellablePromise<store$0.VoiceNote> {
     return $Call.ByID(2445921316, filePath);
+}
+
+/**
+ * ImportVoiceFileToCase ingests an audio file and optionally attaches it to caseID.
+ */
+export function ImportVoiceFileToCase(filePath: string, caseID: number): $CancellablePromise<store$0.VoiceNote> {
+    return $Call.ByID(1281214745, filePath, caseID);
 }
 
 /**
@@ -193,10 +256,24 @@ export function ListBiomarkerCatalog(): $CancellablePromise<store$0.BiomarkerSum
 }
 
 /**
+ * ListCases returns all HealthCase folders.
+ */
+export function ListCases(): $CancellablePromise<store$0.HealthCase[] | null> {
+    return $Call.ByID(941852446);
+}
+
+/**
  * ListChatMessages returns persisted chat history.
  */
 export function ListChatMessages(): $CancellablePromise<store$0.ChatMessage[] | null> {
     return $Call.ByID(2019640091);
+}
+
+/**
+ * ListChatThreads returns chat threads for caseID (<= 0 means global or all when includeAll=true).
+ */
+export function ListChatThreads(caseID: number, includeAll: boolean): $CancellablePromise<store$0.ChatThread[] | null> {
+    return $Call.ByID(101955432, caseID, includeAll);
 }
 
 /**
@@ -207,10 +284,31 @@ export function ListDocuments(docType: string): $CancellablePromise<store$0.Docu
 }
 
 /**
+ * ListDocumentsByCase returns documents belonging to caseID.
+ */
+export function ListDocumentsByCase(caseID: number, docType: string): $CancellablePromise<store$0.Document[] | null> {
+    return $Call.ByID(702457216, caseID, docType);
+}
+
+/**
+ * ListThreadMessages returns messages in a thread.
+ */
+export function ListThreadMessages(threadID: number): $CancellablePromise<store$0.ChatMessage[] | null> {
+    return $Call.ByID(2698520969, threadID);
+}
+
+/**
  * ListVoiceNotes returns all voice symptom notes.
  */
 export function ListVoiceNotes(): $CancellablePromise<store$0.VoiceNote[] | null> {
     return $Call.ByID(786010638);
+}
+
+/**
+ * ListVoiceNotesByCase returns voice notes belonging to caseID.
+ */
+export function ListVoiceNotesByCase(caseID: number): $CancellablePromise<store$0.VoiceNote[] | null> {
+    return $Call.ByID(126549835, caseID);
 }
 
 /**
@@ -270,6 +368,13 @@ export function RecordVoiceNote(wavBase64: string): $CancellablePromise<store$0.
 }
 
 /**
+ * RecordVoiceNoteToCase records a voice note and optionally attaches it to caseID.
+ */
+export function RecordVoiceNoteToCase(wavBase64: string, caseID: number): $CancellablePromise<store$0.VoiceNote> {
+    return $Call.ByID(949645495, wavBase64, caseID);
+}
+
+/**
  * RestartServer restarts local llama-server.
  */
 export function RestartServer(): $CancellablePromise<llm$0.ServerStatus> {
@@ -298,6 +403,27 @@ export function SendChatMessage(userText: string, model: string, thinking: boole
 }
 
 /**
+ * SendThreadMessage sends a grounded question inside threadID using scoped or global context.
+ */
+export function SendThreadMessage(threadID: number, userText: string, model: string, thinking: boolean): $CancellablePromise<store$0.ChatMessage> {
+    return $Call.ByID(4131152834, threadID, userText, model, thinking);
+}
+
+/**
+ * SetDocumentCase assigns or unassigns a document to a HealthCase (caseID <= 0 clears it).
+ */
+export function SetDocumentCase(docID: number, caseID: number): $CancellablePromise<void> {
+    return $Call.ByID(379890670, docID, caseID);
+}
+
+/**
+ * SetVoiceNoteCase assigns or unassigns a voice note to a HealthCase (caseID <= 0 clears it).
+ */
+export function SetVoiceNoteCase(noteID: number, caseID: number): $CancellablePromise<void> {
+    return $Call.ByID(3007766583, noteID, caseID);
+}
+
+/**
  * SetupVaultLock sets a passcode and enables vault locking.
  */
 export function SetupVaultLock(passcode: string, enableBiometric: boolean, timeoutMin: number): $CancellablePromise<$models.LockStatus> {
@@ -323,6 +449,20 @@ export function UnlockWithBiometric(): $CancellablePromise<$models.LockStatus> {
  */
 export function UnlockWithPasscode(passcode: string): $CancellablePromise<$models.LockStatus> {
     return $Call.ByID(1936242093, passcode);
+}
+
+/**
+ * UpdateCase updates an existing HealthCase folder.
+ */
+export function UpdateCase(id: number, title: string, description: string, status: string, startedAt: string, endedAt: string): $CancellablePromise<store$0.HealthCase> {
+    return $Call.ByID(693321804, id, title, description, status, startedAt, endedAt);
+}
+
+/**
+ * UpdateChatThread renames a thread or updates its global archive context setting.
+ */
+export function UpdateChatThread(id: number, title: string, includeGlobal: boolean): $CancellablePromise<store$0.ChatThread> {
+    return $Call.ByID(2957985234, id, title, includeGlobal);
 }
 
 /**

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <style>
+    .bg { fill: #FFFFFF; stroke: #E5E5E5; }
+    .frame { stroke: #0A0A0A; }
+    .cross { fill: #E7000B; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #111113; stroke: #27272A; }
+      .frame { stroke: #FAFAFA; }
+      .cross { fill: #EF4444; }
+    }
+  </style>
+  <rect class="bg" x="2" y="2" width="124" height="124" rx="28" stroke-width="2"/>
+  <rect class="frame" x="26" y="26" width="76" height="76" rx="16" fill="none" stroke-width="7"/>
+  <path class="cross" d="M56 42h16v14h14v16H72v14H56V72H42V56h14V42z"/>
+</svg>

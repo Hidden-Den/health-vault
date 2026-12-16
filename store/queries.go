@@ -24,9 +24,9 @@ func (s *Store) CreateDocument(doc Document) (Document, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.Exec(`
-		INSERT INTO documents (title, doc_type, doc_date, source_path, raw_text, summary_ru, questions_json, model_used, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		doc.Title, doc.DocType, doc.DocDate, doc.SourcePath, doc.RawText, doc.SummaryRU, qJSON, doc.ModelUsed, doc.CreatedAt,
+		INSERT INTO documents (case_id, title, doc_type, doc_date, source_path, raw_text, summary_ru, questions_json, model_used, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		doc.CaseID, doc.Title, doc.DocType, doc.DocDate, doc.SourcePath, doc.RawText, doc.SummaryRU, qJSON, doc.ModelUsed, doc.CreatedAt,
 	)
 	if err != nil {
 		return Document{}, fmt.Errorf("insert document: %w", err)
@@ -58,14 +58,32 @@ func (s *Store) CreateDocument(doc Document) (Document, error) {
 
 // ListDocuments returns documents ordered by doc_date DESC, optionally filtered by doc_type.
 func (s *Store) ListDocuments(docType string) ([]Document, error) {
-	query := `SELECT id, title, doc_type, doc_date, source_path, raw_text, summary_ru, questions_json, model_used, created_at
-	          FROM documents`
+	return s.listDocumentsFiltered(nil, docType)
+}
+
+// ListDocumentsByCase returns documents belonging to a specific HealthCase.
+func (s *Store) ListDocumentsByCase(caseID int64, docType string) ([]Document, error) {
+	return s.listDocumentsFiltered(&caseID, docType)
+}
+
+func (s *Store) listDocumentsFiltered(caseID *int64, docType string) ([]Document, error) {
+	query := `SELECT d.id, d.case_id, COALESCE(c.title, ''), d.title, d.doc_type, d.doc_date, d.source_path, d.raw_text, d.summary_ru, d.questions_json, d.model_used, d.created_at
+	          FROM documents d
+	          LEFT JOIN cases c ON c.id = d.case_id`
+	var conds []string
 	var args []any
+	if caseID != nil {
+		conds = append(conds, `d.case_id = ?`)
+		args = append(args, *caseID)
+	}
 	if docType != "" && docType != "all" {
-		query += ` WHERE doc_type = ?`
+		conds = append(conds, `d.doc_type = ?`)
 		args = append(args, docType)
 	}
-	query += ` ORDER BY doc_date DESC, id DESC`
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	query += ` ORDER BY d.doc_date DESC, d.id DESC`
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -87,8 +105,10 @@ func (s *Store) ListDocuments(docType string) ([]Document, error) {
 // GetDocument returns a document with all its biomarkers.
 func (s *Store) GetDocument(id int64) (Document, error) {
 	row := s.db.QueryRow(`
-		SELECT id, title, doc_type, doc_date, source_path, raw_text, summary_ru, questions_json, model_used, created_at
-		FROM documents WHERE id = ?`, id)
+		SELECT d.id, d.case_id, COALESCE(c.title, ''), d.title, d.doc_type, d.doc_date, d.source_path, d.raw_text, d.summary_ru, d.questions_json, d.model_used, d.created_at
+		FROM documents d
+		LEFT JOIN cases c ON c.id = d.case_id
+		WHERE d.id = ?`, id)
 	doc, err := scanDoc(row)
 	if err != nil {
 		return Document{}, fmt.Errorf("get document %d: %w", id, err)
@@ -176,9 +196,14 @@ type scanner interface {
 
 func scanDoc(sc scanner) (Document, error) {
 	var d Document
-	err := sc.Scan(&d.ID, &d.Title, &d.DocType, &d.DocDate, &d.SourcePath, &d.RawText, &d.SummaryRU, &d.QuestionsJSON, &d.ModelUsed, &d.CreatedAt)
+	var cid sql.NullInt64
+	err := sc.Scan(&d.ID, &cid, &d.CaseTitle, &d.Title, &d.DocType, &d.DocDate, &d.SourcePath, &d.RawText, &d.SummaryRU, &d.QuestionsJSON, &d.ModelUsed, &d.CreatedAt)
 	if err != nil {
 		return Document{}, err
+	}
+	if cid.Valid {
+		v := cid.Int64
+		d.CaseID = &v
 	}
 	d.Questions = decodeStringSlice(d.QuestionsJSON)
 	return d, nil
@@ -218,10 +243,29 @@ func (s *Store) ExportJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	cases, err := s.ListCases()
+	if err != nil {
+		return nil, err
+	}
+	threads, err := s.ListChatThreads(nil, true)
+	if err != nil {
+		return nil, err
+	}
+	allMsgs := []ChatMessage{}
+	for _, th := range threads {
+		msgs, err := s.ListThreadMessages(th.ID)
+		if err == nil {
+			allMsgs = append(allMsgs, msgs...)
+		}
+	}
 	payload := map[string]any{
-		"exported_at": nowISO(),
-		"documents":   docs,
-		"voice_notes": notes,
+		"version":       2,
+		"exported_at":   nowISO(),
+		"cases":         cases,
+		"chat_threads":  threads,
+		"chat_messages": allMsgs,
+		"documents":     docs,
+		"voice_notes":   notes,
 	}
 	return json.MarshalIndent(payload, "", "  ")
 }
